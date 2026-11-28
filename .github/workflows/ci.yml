@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Swift toolchain
+        run: swift --version
+
+      - name: Build & run unit tests with coverage
+        run: swift test --enable-code-coverage
+
+      - name: Build release app bundle
+        run: ./scripts/build-app.sh release
+
+      - name: Validate plist, signature, and hygiene
+        run: |
+          plutil -lint build/AirChalk.app/Contents/Info.plist
+          codesign --verify --deep --strict build/AirChalk.app
+          make audit

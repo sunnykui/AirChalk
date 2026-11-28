@@ -1,0 +1,901 @@
+import AppKit
+import QuartzCore
+
+@MainActor
+public final class ChalkBoardController: NSViewController {
+    private enum CanvasItem: Hashable {
+        case stroke(CAShapeLayer)
+        case note(ChalkNoteEditor)
+    }
+
+    private struct ClipboardSnapshot {
+        let path: CGPath?
+        let strokeColor: CGColor?
+        let fillColor: CGColor?
+        let lineWidth: CGFloat
+        let hasGradient: Bool
+        let gradientColors: [CGColor]?
+        let noteText: String?
+        let noteOrigin: CGPoint?
+        let noteFontSize: CGFloat
+        let noteColor: NSColor
+        let noteRandomColor: Bool
+    }
+
+    public var onRequestStop: (() -> Void)?
+    public var onRequestSaveSnapshot: ((NSScreen) -> Void)?
+    public var onRequestCopySnapshot: ((NSScreen) -> Void)?
+    public var onRequestToggleCheatsheet: (() -> Void)?
+    public var onShowStatusBanner: ((String) -> Void)?
+
+    private let boardPrefs = BoardPrefs.shared
+    private let generalPrefs = GeneralPrefs.shared
+
+    private var activeTool: ChalkTool = .freehand
+    private var previousDrawingTool: ChalkTool = .freehand
+    private var activeColor: NSColor = BoardPrefs.shared.swatchColor(at: 0)
+    private var gradientEnabled = false
+    private var highlighterEnabled = false
+    private var whiteboardEnabled = false
+    private var touchDrawEnabled = false
+
+    private var activeSmoother: StrokeSmoother?
+    private var activeShapeLayer: CAShapeLayer?
+    private var activeGradientLayer: CAGradientLayer?
+    private var dragOrigin: CGPoint = .zero
+    private var constrainedMode = false
+    private var fillShapeMode = false
+    private var invertedAutoFade = false
+
+    private var gradientMaskPairs: [CAShapeLayer: CAGradientLayer] = [:]
+    private var strokeLayers: [CAShapeLayer] = []
+    private var noteEditors: [ChalkNoteEditor] = []
+
+    private var selectionMode = false
+    private var selectedItems: Set<CanvasItem> = []
+    private var highlightFrames: [CanvasItem: CAShapeLayer] = [:]
+    private var marqueeLayer: CAShapeLayer?
+    private var marqueeOrigin: CGPoint = .zero
+    private var draggingSelection = false
+    private var selectionDragStart: CGPoint = .zero
+    private var savedStrokePaths: [CAShapeLayer: CGPath] = [:]
+    private var savedNoteOrigins: [ChalkNoteEditor: CGPoint] = [:]
+
+    private var clipboardBuffer: [ClipboardSnapshot] = []
+    private var consecutivePastes = 0
+
+    private let paletteDock = FloatingPaletteView(frame: .zero)
+    private let cursorBadge = CursorToolBadgeView(frame: .zero)
+    private var trackingArea: NSTrackingArea?
+
+    private var localKeyMonitor: Any?
+    private var localFlagsMonitor: Any?
+    private var globalFlagsMonitor: Any?
+
+    private let canvasUndo = UndoManager()
+
+    public override func loadView() {
+        let canvas = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.clear.cgColor
+        self.view = canvas
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        setupPaletteDock()
+        setupCursorBadge()
+        observeSettings()
+    }
+
+    private func setupPaletteDock() {
+        paletteDock.onSelectTool = { [weak self] tool in self?.selectTool(tool) }
+        paletteDock.onSelectColorIndex = { [weak self] idx in self?.selectSwatch(index: idx) }
+        paletteDock.onToggleGradient = { [weak self] in self?.toggleGradient() }
+        paletteDock.onErase = { [weak self] in self?.eraseSelectionOrAll() }
+        paletteDock.onClose = { [weak self] in self?.onRequestStop?() }
+        view.addSubview(paletteDock)
+        paletteDock.updateSelection(tool: activeTool, gradientActive: gradientEnabled)
+    }
+
+    private func setupCursorBadge() {
+        cursorBadge.isHidden = !boardPrefs.showCursorBadge
+        cursorBadge.update(tool: activeTool, color: activeColor, isGradient: gradientEnabled)
+        view.addSubview(cursorBadge)
+    }
+
+    private func observeSettings() {
+        NotificationCenter.default.addObserver(
+            forName: AirChalkEvents.paletteUpdated,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.paletteDock.refreshSwatches()
+            }
+        }
+    }
+
+    public func prepareSession(showControls: Bool) {
+        if !boardPrefs.preserveCanvasBetweenSessions {
+            clearCanvasImmediate()
+        }
+        paletteDock.isHidden = !showControls
+        recenterPaletteDock()
+        installTrackingArea()
+        installInputMonitors()
+        syncPassthroughState(for: NSEvent.modifierFlags)
+        cursorBadge.isHidden = !boardPrefs.showCursorBadge
+        cursorBadge.update(tool: activeTool, color: activeColor, isGradient: gradientEnabled)
+    }
+
+    public func teardownSession() {
+        removeInputMonitors()
+        exitSelectionMode()
+        finishActiveNoteEditing()
+    }
+
+    public func recenterPaletteDock() {
+        let size = paletteDock.frame.size
+        let x = max(12, (view.bounds.width - size.width) / 2.0)
+        let y: CGFloat = 44
+        paletteDock.setFrameOrigin(CGPoint(x: x, y: y))
+    }
+
+    public func setControlsVisible(_ visible: Bool) {
+        paletteDock.isHidden = !visible
+        if visible { recenterPaletteDock() }
+    }
+
+    private func installTrackingArea() {
+        if let existing = trackingArea { view.removeTrackingArea(existing) }
+        let area = NSTrackingArea(
+            rect: view.bounds,
+            options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        view.addTrackingArea(area)
+        trackingArea = area
+    }
+
+    private func installInputMonitors() {
+        removeInputMonitors()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if self.handleKeyDown(event) { return nil }
+            return event
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleModifierChange(event.modifierFlags)
+            return event
+        }
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            Task { @MainActor in
+                self?.handleModifierChange(event.modifierFlags)
+            }
+        }
+    }
+
+    private func removeInputMonitors() {
+        if let m = localKeyMonitor { NSEvent.removeMonitor(m); localKeyMonitor = nil }
+        if let m = localFlagsMonitor { NSEvent.removeMonitor(m); localFlagsMonitor = nil }
+        if let m = globalFlagsMonitor { NSEvent.removeMonitor(m); globalFlagsMonitor = nil }
+    }
+
+    // MARK: - Passthrough & Modifiers
+
+    private func handleModifierChange(_ flags: NSEvent.ModifierFlags) {
+        syncPassthroughState(for: flags)
+        let cmdDown = flags.contains(.command)
+        if cmdDown && !selectionMode {
+            selectionMode = true
+            NSCursor.arrow.set()
+        } else if !cmdDown && selectionMode && !draggingSelection {
+            exitSelectionMode()
+        }
+    }
+
+    private func syncPassthroughState(for flags: NSEvent.ModifierFlags) {
+        let triggerPressed = flags.contains(generalPrefs.passthroughKey.eventFlag)
+        let shouldIgnore = generalPrefs.passthroughFirst ? !triggerPressed : triggerPressed
+        applyMousePassthrough(shouldIgnore)
+    }
+
+    private func applyMousePassthrough(_ ignore: Bool) {
+        guard let window = view.window else { return }
+        guard window.ignoresMouseEvents != ignore else { return }
+        window.ignoresMouseEvents = ignore
+        if ignore {
+            window.makeFirstResponder(nil)
+            window.resignKey()
+            cursorBadge.isHidden = true
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            cursorBadge.isHidden = !boardPrefs.showCursorBadge
+        }
+    }
+
+    // MARK: - Keyboard Commands
+
+    private func isNoteFieldFocused() -> Bool {
+        guard let responder = view.window?.firstResponder else { return false }
+        return responder is ChalkNoteEditor
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        if isNoteFieldFocused() {
+            if event.keyCode == 53 { // Escape
+                finishActiveNoteEditing()
+                return true
+            }
+            return false
+        }
+
+        if event.keyCode == 53 { // Escape exits board
+            onRequestStop?()
+            return true
+        }
+
+        // Modifier + digits 1...9 sets line weight directly
+        if event.modifierFlags.contains(.option),
+           let chars = event.charactersIgnoringModifiers,
+           let digit = Int(chars), (1...9).contains(digit) {
+            boardPrefs.strokeWidth = Double(digit * 3)
+            onShowStatusBanner?("Line weight set to \(digit)")
+            return true
+        }
+
+        guard let action = HotkeyRegistry.shared.matchBoardAction(for: event) else {
+            return false
+        }
+        perform(action)
+        return true
+    }
+
+    public var currentTool: ChalkTool { activeTool }
+    public var strokeCount: Int { strokeLayers.count }
+    public var noteCount: Int { noteEditors.count }
+    public var isWhiteboardEnabled: Bool { whiteboardEnabled }
+    public var isHighlighterEnabled: Bool { highlighterEnabled }
+    public var isGradientEnabled: Bool { gradientEnabled }
+    public var isTouchDrawEnabled: Bool { touchDrawEnabled }
+
+    public func performAction(_ action: BoardAction) {
+        perform(action)
+    }
+
+    private func perform(_ action: BoardAction) {
+        switch action {
+        case .toolFreehand: selectTool(.freehand)
+        case .toolArrow: selectTool(.arrow)
+        case .toolRectangle: selectTool(.rectangle)
+        case .toolCircle: selectTool(.circle)
+        case .toolNote: selectTool(.note)
+        case .swatch1: selectSwatch(index: 0)
+        case .swatch2: selectSwatch(index: 1)
+        case .swatch3: selectSwatch(index: 2)
+        case .swatch4: selectSwatch(index: 3)
+        case .swatch5: selectSwatch(index: 4)
+        case .toggleGradient: toggleGradient()
+        case .toggleHighlighter:
+            highlighterEnabled.toggle()
+            onShowStatusBanner?(highlighterEnabled ? "Highlighter ON" : "Highlighter OFF")
+        case .toggleWhiteboard:
+            whiteboardEnabled.toggle()
+            view.layer?.backgroundColor = whiteboardEnabled
+                ? boardPrefs.backdropColor.nsColor.cgColor
+                : NSColor.clear.cgColor
+        case .toggleTouchDraw:
+            touchDrawEnabled.toggle()
+            if !touchDrawEnabled, let lastPt = view.window?.mouseLocationOutsideOfEventStream {
+                finishStroke(at: view.convert(lastPt, from: nil))
+            }
+            onShowStatusBanner?(touchDrawEnabled ? "Touch Draw ON" : "Touch Draw OFF")
+        case .increaseStroke:
+            boardPrefs.strokeWidth = min(30, boardPrefs.strokeWidth + 2)
+            onShowStatusBanner?("Line weight: \(Int(boardPrefs.strokeWidth)) pt")
+        case .decreaseStroke:
+            boardPrefs.strokeWidth = max(1, boardPrefs.strokeWidth - 2)
+            onShowStatusBanner?("Line weight: \(Int(boardPrefs.strokeWidth)) pt")
+        case .eraseAll:
+            eraseSelectionOrAll()
+        case .undo:
+            canvasUndo.undo()
+        case .redo:
+            canvasUndo.redo()
+        case .copySelection:
+            copySelectedItems()
+        case .pasteSelection:
+            pasteClipboardItems()
+        case .saveSnapshot:
+            if let screen = view.window?.screen ?? NSScreen.screenContainingPointer {
+                onRequestSaveSnapshot?(screen)
+            }
+        case .copySnapshot:
+            if let screen = view.window?.screen ?? NSScreen.screenContainingPointer {
+                onRequestCopySnapshot?(screen)
+            }
+        case .toggleControls:
+            setControlsVisible(paletteDock.isHidden)
+        case .toggleCheatsheet:
+            onRequestToggleCheatsheet?()
+        }
+    }
+
+    private func selectTool(_ tool: ChalkTool) {
+        if tool != .note { previousDrawingTool = tool }
+        activeTool = tool
+        paletteDock.updateSelection(tool: tool, gradientActive: gradientEnabled)
+        cursorBadge.update(tool: tool, color: activeColor, isGradient: gradientEnabled)
+    }
+
+    private func selectSwatch(index: Int) {
+        gradientEnabled = false
+        activeColor = boardPrefs.swatchColor(at: index)
+        paletteDock.updateSelection(tool: activeTool, gradientActive: false)
+        cursorBadge.update(tool: activeTool, color: activeColor, isGradient: false)
+    }
+
+    private func toggleGradient() {
+        gradientEnabled.toggle()
+        paletteDock.updateSelection(tool: activeTool, gradientActive: gradientEnabled)
+        cursorBadge.update(tool: activeTool, color: activeColor, isGradient: gradientEnabled)
+    }
+
+    // MARK: - Mouse Lifecycle
+
+    public override func mouseMoved(with event: NSEvent) {
+        let pt = view.convert(event.locationInWindow, from: nil)
+        if boardPrefs.showCursorBadge && !paletteDock.frame.contains(pt) {
+            cursorBadge.isHidden = false
+            cursorBadge.setFrameOrigin(CGPoint(x: pt.x + 14, y: pt.y - 38))
+        } else {
+            cursorBadge.isHidden = true
+        }
+        if touchDrawEnabled && activeTool != .note {
+            if activeShapeLayer == nil {
+                beginStroke(at: pt, modifiers: event.modifierFlags)
+            } else {
+                continueStroke(at: pt, modifiers: event.modifierFlags)
+            }
+        }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        let pt = view.convert(event.locationInWindow, from: nil)
+        if !paletteDock.isHidden && paletteDock.frame.contains(pt) { return }
+
+        if selectionMode || event.modifierFlags.contains(.command) {
+            selectionMode = true
+            handleSelectionMouseDown(at: pt, shiftHeld: event.modifierFlags.contains(.shift))
+            return
+        }
+
+        if activeTool == .note {
+            spawnNoteEditor(at: pt)
+            return
+        }
+
+        finishActiveNoteEditing()
+        beginStroke(at: pt, modifiers: event.modifierFlags)
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        let pt = view.convert(event.locationInWindow, from: nil)
+        if selectionMode {
+            handleSelectionMouseDragged(at: pt)
+            return
+        }
+        continueStroke(at: pt, modifiers: event.modifierFlags)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        let pt = view.convert(event.locationInWindow, from: nil)
+        if selectionMode {
+            handleSelectionMouseUp(at: pt)
+            return
+        }
+        finishStroke(at: pt)
+    }
+
+    // MARK: - Vector Drawing Pipeline
+
+    public func beginStroke(at point: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
+        dragOrigin = point
+        constrainedMode = modifiers.contains(.shift)
+        fillShapeMode = modifiers.contains(.option)
+        invertedAutoFade = modifiers.contains(.control)
+
+        let shape = CAShapeLayer()
+        shape.frame = view.bounds
+        shape.lineWidth = CGFloat(boardPrefs.strokeWidth)
+        shape.lineJoin = .round
+        shape.lineCap = .round
+
+        let strokeNSColor = highlighterEnabled ? activeColor.withAlphaComponent(0.38) : activeColor
+        shape.strokeColor = strokeNSColor.cgColor
+        shape.fillColor = (fillShapeMode && (activeTool == .rectangle || activeTool == .circle))
+            ? activeColor.withAlphaComponent(0.28).cgColor
+            : NSColor.clear.cgColor
+
+        if activeTool == .freehand && !constrainedMode {
+            let smoother = StrokeSmoother(origin: point)
+            activeSmoother = smoother
+            shape.path = smoother.makePath()
+        } else {
+            activeSmoother = nil
+            shape.path = GeometryBuilder.straightLinePath(from: point, to: point)
+        }
+
+        activeShapeLayer = shape
+        strokeLayers.append(shape)
+
+        if gradientEnabled {
+            let grad = GradientPalette.makeLayer(bounds: view.bounds, mask: shape)
+            activeGradientLayer = grad
+            gradientMaskPairs[shape] = grad
+            view.layer?.insertSublayer(grad, below: paletteDock.layer)
+        } else {
+            activeGradientLayer = nil
+            view.layer?.insertSublayer(shape, below: paletteDock.layer)
+        }
+
+        registerAddStrokeUndo(shape: shape, gradient: activeGradientLayer)
+    }
+
+    public func continueStroke(at point: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
+        guard let shape = activeShapeLayer else { return }
+        constrainedMode = modifiers.contains(.shift)
+
+        let updatedPath: CGPath
+        switch activeTool {
+        case .freehand:
+            if constrainedMode {
+                updatedPath = GeometryBuilder.straightLinePath(from: dragOrigin, to: point)
+            } else {
+                if activeSmoother == nil { activeSmoother = StrokeSmoother(origin: dragOrigin) }
+                activeSmoother?.append(point)
+                updatedPath = activeSmoother?.makePath() ?? GeometryBuilder.straightLinePath(from: dragOrigin, to: point)
+            }
+        case .arrow:
+            updatedPath = GeometryBuilder.arrowPath(from: dragOrigin, to: point, strokeWidth: shape.lineWidth)
+        case .rectangle:
+            let rect = GeometryBuilder.boundingRect(from: dragOrigin, to: point, square: constrainedMode)
+            updatedPath = GeometryBuilder.roundedRectPath(in: rect)
+        case .circle:
+            let rect = GeometryBuilder.boundingRect(from: dragOrigin, to: point, square: constrainedMode)
+            updatedPath = GeometryBuilder.ellipsePath(in: rect)
+        case .note:
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.path = updatedPath
+        if let grad = activeGradientLayer {
+            grad.mask = shape
+        }
+        CATransaction.commit()
+    }
+
+    public func finishStroke(at point: CGPoint) {
+        guard let shape = activeShapeLayer else { return }
+        let gradient = activeGradientLayer
+        activeShapeLayer = nil
+        activeGradientLayer = nil
+        activeSmoother = nil
+
+        let shouldAutoFade = boardPrefs.autoFadeEnabled != invertedAutoFade
+        if shouldAutoFade {
+            scheduleAutoFade(shape: shape, gradient: gradient)
+        }
+    }
+
+    private func scheduleAutoFade(shape: CAShapeLayer, gradient: CAGradientLayer?) {
+        let delay = max(0.4, boardPrefs.autoFadeSeconds)
+        Task { @MainActor [weak self, weak shape, weak gradient] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, let shape else { return }
+            let targetLayer: CALayer = gradient ?? shape
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self, weak shape] in
+                Task { @MainActor in
+                    guard let self, let shape else { return }
+                    self.removeStrokeLayer(shape)
+                }
+            }
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = 1.0
+            anim.toValue = 0.0
+            anim.duration = 0.35
+            anim.fillMode = .forwards
+            anim.isRemovedOnCompletion = false
+            targetLayer.add(anim, forKey: "airchalk.fade")
+            CATransaction.commit()
+        }
+    }
+
+    // MARK: - Inline Note Editor
+
+    private func spawnNoteEditor(at point: CGPoint) {
+        finishActiveNoteEditing()
+        let maxW = max(240, view.bounds.width - point.x - 24)
+        let editor = ChalkNoteEditor(
+            origin: point,
+            fontSize: CGFloat(boardPrefs.noteFontSize),
+            color: activeColor,
+            randomColor: gradientEnabled,
+            maxWidth: maxW,
+            showHint: boardPrefs.showNoteHint
+        )
+        editor.onRequestExit = { [weak self] in
+            self?.finishActiveNoteEditing()
+            if let prev = self?.previousDrawingTool { self?.selectTool(prev) }
+        }
+        view.addSubview(editor, positioned: .below, relativeTo: paletteDock)
+        noteEditors.append(editor)
+        view.window?.makeFirstResponder(editor)
+        registerAddNoteUndo(editor)
+    }
+
+    private func finishActiveNoteEditing() {
+        let activeEditor = view.window?.firstResponder as? ChalkNoteEditor
+        view.window?.makeFirstResponder(nil)
+        for editor in noteEditors where editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            removeNoteEditor(editor)
+        }
+        if let committed = activeEditor,
+           !committed.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           boardPrefs.autoFadeEnabled {
+            scheduleAutoFade(note: committed)
+        }
+    }
+
+    private func scheduleAutoFade(note: ChalkNoteEditor) {
+        let delay = max(0.4, boardPrefs.autoFadeSeconds)
+        Task { @MainActor [weak self, weak note] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, let note else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.35
+                note.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self, weak note] in
+                Task { @MainActor in
+                    guard let self, let note else { return }
+                    self.removeNoteEditor(note)
+                }
+            })
+        }
+    }
+
+    // MARK: - Selection, Dragging, Copy/Paste
+
+    private func handleSelectionMouseDown(at point: CGPoint, shiftHeld: Bool) {
+        if let hit = itemAt(point) {
+            if !selectedItems.contains(hit) {
+                if !shiftHeld { clearSelection() }
+                selectedItems.insert(hit)
+                addHighlightBox(for: hit)
+            }
+            beginDraggingSelection(from: point)
+        } else {
+            if !shiftHeld { clearSelection() }
+            beginMarquee(at: point)
+        }
+    }
+
+    private func handleSelectionMouseDragged(at point: CGPoint) {
+        if draggingSelection {
+            continueDraggingSelection(to: point)
+        } else if marqueeLayer != nil {
+            let rect = GeometryBuilder.boundingRect(from: marqueeOrigin, to: point, square: false)
+            marqueeLayer?.path = CGPath(rect: rect, transform: nil)
+        }
+    }
+
+    private func handleSelectionMouseUp(at point: CGPoint) {
+        if draggingSelection {
+            endDraggingSelection()
+        } else if let marquee = marqueeLayer {
+            let rect = marquee.path?.boundingBoxOfPath ?? .zero
+            marquee.removeFromSuperlayer()
+            marqueeLayer = nil
+            selectItemsIntersecting(rect)
+        }
+    }
+
+    private func beginMarquee(at point: CGPoint) {
+        marqueeOrigin = point
+        let box = CAShapeLayer()
+        box.frame = view.bounds
+        box.strokeColor = NSColor.controlAccentColor.cgColor
+        box.fillColor = NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor
+        box.lineWidth = 1.5
+        box.lineDashPattern = [5, 4]
+        view.layer?.addSublayer(box)
+        marqueeLayer = box
+    }
+
+    private func itemAt(_ point: CGPoint) -> CanvasItem? {
+        for note in noteEditors.reversed() where note.frame.insetBy(dx: -6, dy: -6).contains(point) {
+            return .note(note)
+        }
+        for shape in strokeLayers.reversed() {
+            if let path = shape.path {
+                let hitPath = path.copy(strokingWithWidth: max(12, shape.lineWidth + 8), lineCap: .round, lineJoin: .round, miterLimit: 4)
+                if hitPath.contains(point) { return .stroke(shape) }
+            }
+        }
+        return nil
+    }
+
+    private func selectItemsIntersecting(_ rect: CGRect) {
+        for shape in strokeLayers {
+            if let bounds = shape.path?.boundingBoxOfPath, bounds.intersects(rect) {
+                let item = CanvasItem.stroke(shape)
+                selectedItems.insert(item)
+                addHighlightBox(for: item)
+            }
+        }
+        for note in noteEditors where note.frame.intersects(rect) {
+            let item = CanvasItem.note(note)
+            selectedItems.insert(item)
+            addHighlightBox(for: item)
+        }
+    }
+
+    private func boundsOf(_ item: CanvasItem) -> CGRect {
+        switch item {
+        case .stroke(let layer):
+            return (layer.path?.boundingBoxOfPath ?? .zero).insetBy(dx: -6, dy: -6)
+        case .note(let editor):
+            return editor.frame.insetBy(dx: -4, dy: -4)
+        }
+    }
+
+    private func addHighlightBox(for item: CanvasItem) {
+        guard highlightFrames[item] == nil else { return }
+        let box = CAShapeLayer()
+        box.frame = view.bounds
+        box.path = CGPath(roundedRect: boundsOf(item), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        box.strokeColor = NSColor.controlAccentColor.cgColor
+        box.fillColor = NSColor.clear.cgColor
+        box.lineWidth = 1.5
+        box.lineDashPattern = [4, 3]
+        view.layer?.addSublayer(box)
+        highlightFrames[item] = box
+    }
+
+    private func refreshHighlightBoxes() {
+        for (item, box) in highlightFrames {
+            box.path = CGPath(roundedRect: boundsOf(item), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        }
+    }
+
+    private func beginDraggingSelection(from point: CGPoint) {
+        draggingSelection = true
+        selectionDragStart = point
+        savedStrokePaths.removeAll()
+        savedNoteOrigins.removeAll()
+        for item in selectedItems {
+            switch item {
+            case .stroke(let layer):
+                if let p = layer.path { savedStrokePaths[layer] = p }
+            case .note(let editor):
+                savedNoteOrigins[editor] = editor.frame.origin
+            }
+        }
+    }
+
+    private func continueDraggingSelection(to point: CGPoint) {
+        let dx = point.x - selectionDragStart.x
+        let dy = point.y - selectionDragStart.y
+        var tx = CGAffineTransform(translationX: dx, y: dy)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (layer, originalPath) in savedStrokePaths {
+            if let moved = originalPath.copy(using: &tx) {
+                layer.path = moved
+                if let grad = gradientMaskPairs[layer] { grad.mask = layer }
+            }
+        }
+        for (editor, originalOrigin) in savedNoteOrigins {
+            editor.setFrameOrigin(CGPoint(x: originalOrigin.x + dx, y: originalOrigin.y + dy))
+        }
+        refreshHighlightBoxes()
+        CATransaction.commit()
+    }
+
+    private func endDraggingSelection() {
+        draggingSelection = false
+        let previousPaths = savedStrokePaths
+        let previousOrigins = savedNoteOrigins
+        canvasUndo.registerUndo(withTarget: self) { target in
+            for (layer, path) in previousPaths {
+                layer.path = path
+                if let grad = target.gradientMaskPairs[layer] { grad.mask = layer }
+            }
+            for (editor, origin) in previousOrigins {
+                editor.setFrameOrigin(origin)
+            }
+            target.refreshHighlightBoxes()
+        }
+    }
+
+    private func clearSelection() {
+        for (_, box) in highlightFrames { box.removeFromSuperlayer() }
+        highlightFrames.removeAll()
+        selectedItems.removeAll()
+    }
+
+    private func exitSelectionMode() {
+        selectionMode = false
+        draggingSelection = false
+        marqueeLayer?.removeFromSuperlayer()
+        marqueeLayer = nil
+        clearSelection()
+    }
+
+    private func copySelectedItems() {
+        guard !selectedItems.isEmpty else { return }
+        consecutivePastes = 0
+        clipboardBuffer = selectedItems.compactMap { item in
+            switch item {
+            case .stroke(let layer):
+                let grad = gradientMaskPairs[layer]
+                return ClipboardSnapshot(
+                    path: layer.path,
+                    strokeColor: layer.strokeColor,
+                    fillColor: layer.fillColor,
+                    lineWidth: layer.lineWidth,
+                    hasGradient: grad != nil,
+                    gradientColors: grad?.colors as? [CGColor],
+                    noteText: nil,
+                    noteOrigin: nil,
+                    noteFontSize: 0,
+                    noteColor: .clear,
+                    noteRandomColor: false
+                )
+            case .note(let editor):
+                return ClipboardSnapshot(
+                    path: nil,
+                    strokeColor: nil,
+                    fillColor: nil,
+                    lineWidth: 0,
+                    hasGradient: false,
+                    gradientColors: nil,
+                    noteText: editor.string,
+                    noteOrigin: editor.frame.origin,
+                    noteFontSize: editor.noteFontSize,
+                    noteColor: editor.noteColor,
+                    noteRandomColor: editor.useRandomGradientText
+                )
+            }
+        }
+        onShowStatusBanner?("Copied \(clipboardBuffer.count) item(s)")
+    }
+
+    private func pasteClipboardItems() {
+        guard !clipboardBuffer.isEmpty else { return }
+        consecutivePastes += 1
+        let shift = CGFloat(consecutivePastes) * 20.0
+        var tx = CGAffineTransform(translationX: shift, y: -shift)
+
+        for snap in clipboardBuffer {
+            if let path = snap.path, let offsetPath = path.copy(using: &tx) {
+                let clone = CAShapeLayer()
+                clone.frame = view.bounds
+                clone.path = offsetPath
+                clone.strokeColor = snap.strokeColor
+                clone.fillColor = snap.fillColor
+                clone.lineWidth = snap.lineWidth
+                clone.lineJoin = .round
+                clone.lineCap = .round
+                strokeLayers.append(clone)
+
+                if snap.hasGradient {
+                    let grad = CAGradientLayer()
+                    grad.frame = view.bounds
+                    grad.colors = snap.gradientColors
+                    grad.startPoint = CGPoint(x: 0, y: 0)
+                    grad.endPoint = CGPoint(x: 1, y: 1)
+                    grad.mask = clone
+                    gradientMaskPairs[clone] = grad
+                    view.layer?.insertSublayer(grad, below: paletteDock.layer)
+                    registerAddStrokeUndo(shape: clone, gradient: grad)
+                } else {
+                    view.layer?.insertSublayer(clone, below: paletteDock.layer)
+                    registerAddStrokeUndo(shape: clone, gradient: nil)
+                }
+            } else if let text = snap.noteText, let origin = snap.noteOrigin {
+                let editor = ChalkNoteEditor(
+                    origin: CGPoint(x: origin.x + shift, y: origin.y - shift + snap.noteFontSize * 1.4),
+                    fontSize: snap.noteFontSize,
+                    color: snap.noteColor,
+                    randomColor: snap.noteRandomColor,
+                    maxWidth: 400,
+                    showHint: false
+                )
+                editor.string = text
+                editor.resizeToFitContent()
+                view.addSubview(editor, positioned: .below, relativeTo: paletteDock)
+                noteEditors.append(editor)
+                registerAddNoteUndo(editor)
+            }
+        }
+    }
+
+    // MARK: - Erase & Undo
+
+    private func eraseSelectionOrAll() {
+        if !selectedItems.isEmpty {
+            let toRemove = selectedItems
+            clearSelection()
+            for item in toRemove {
+                switch item {
+                case .stroke(let layer): removeStrokeLayer(layer)
+                case .note(let editor): removeNoteEditor(editor)
+                }
+            }
+            return
+        }
+        clearCanvasImmediate()
+    }
+
+    public func clearCanvasImmediate() {
+        clearSelection()
+        for shape in strokeLayers {
+            gradientMaskPairs[shape]?.removeFromSuperlayer()
+            shape.removeFromSuperlayer()
+        }
+        strokeLayers.removeAll()
+        gradientMaskPairs.removeAll()
+
+        for editor in noteEditors {
+            editor.removeFromSuperview()
+        }
+        noteEditors.removeAll()
+        canvasUndo.removeAllActions()
+    }
+
+    private func removeStrokeLayer(_ shape: CAShapeLayer) {
+        let grad = gradientMaskPairs.removeValue(forKey: shape)
+        grad?.removeFromSuperlayer()
+        shape.removeFromSuperlayer()
+        strokeLayers.removeAll { $0 === shape }
+    }
+
+    private func removeNoteEditor(_ editor: ChalkNoteEditor) {
+        editor.removeFromSuperview()
+        noteEditors.removeAll { $0 === editor }
+    }
+
+    private func registerAddStrokeUndo(shape: CAShapeLayer, gradient: CAGradientLayer?) {
+        canvasUndo.registerUndo(withTarget: self) { target in
+            target.removeStrokeLayer(shape)
+            target.canvasUndo.registerUndo(withTarget: target) { redoTarget in
+                redoTarget.strokeLayers.append(shape)
+                if let gradient {
+                    gradient.mask = shape
+                    redoTarget.gradientMaskPairs[shape] = gradient
+                    redoTarget.view.layer?.insertSublayer(gradient, below: redoTarget.paletteDock.layer)
+                } else {
+                    redoTarget.view.layer?.insertSublayer(shape, below: redoTarget.paletteDock.layer)
+                }
+                redoTarget.registerAddStrokeUndo(shape: shape, gradient: gradient)
+            }
+        }
+    }
+
+    private func registerAddNoteUndo(_ editor: ChalkNoteEditor) {
+        canvasUndo.registerUndo(withTarget: self) { target in
+            target.removeNoteEditor(editor)
+            target.canvasUndo.registerUndo(withTarget: target) { redoTarget in
+                redoTarget.view.addSubview(editor, positioned: .below, relativeTo: redoTarget.paletteDock)
+                redoTarget.noteEditors.append(editor)
+                redoTarget.registerAddNoteUndo(editor)
+            }
+        }
+    }
+}
