@@ -12,6 +12,31 @@ public enum Log {
     public static let hotkeys = Logger(subsystem: "com.airchalk.app", category: "hotkeys")
 }
 
+public enum DigitModifierOption: Int, CaseIterable, Codable, Sendable {
+    case option = 0
+    case control = 1
+    case command = 2
+    case shift = 3
+
+    public var label: String {
+        switch self {
+        case .option: return "⌥ Option"
+        case .control: return "⌃ Control"
+        case .command: return "⌘ Command"
+        case .shift: return "⇧ Shift"
+        }
+    }
+
+    public var eventFlag: NSEvent.ModifierFlags {
+        switch self {
+        case .option: return .option
+        case .control: return .control
+        case .command: return .command
+        case .shift: return .shift
+        }
+    }
+}
+
 public enum PassthroughTriggerKey: Int, CaseIterable, Codable, Sendable {
     case functionKey = 0
     case capsLock = 1
@@ -242,6 +267,9 @@ public final class BoardPrefs: ObservableObject {
             ?? ColorSwatch(r: 1.0, g: 1.0, b: 1.0, a: 0.98)
         self.swatches = Self.decodeSwatches(defaults: defaults, key: Key.swatches)
             ?? Self.defaultSwatches
+        self.lineWeightDigitModifier = DigitModifierOption(
+            rawValue: defaults.object(forKey: Key.lineWeightDigitModifier) as? Int ?? 0
+        ) ?? .option
     }
 
     private enum Key {
@@ -255,6 +283,7 @@ public final class BoardPrefs: ObservableObject {
         static let noteFontSize = "airchalk.v1.board.noteFontSize"
         static let backdropColor = "airchalk.v1.board.backdropColor"
         static let swatches = "airchalk.v1.board.swatches"
+        static let lineWeightDigitModifier = "airchalk.v1.board.lineWeightDigitModifier"
     }
 
     @Published public var strokeWidth: Double {
@@ -305,6 +334,10 @@ public final class BoardPrefs: ObservableObject {
         }
     }
 
+    @Published public var lineWeightDigitModifier: DigitModifierOption {
+        didSet { defaults.set(lineWeightDigitModifier.rawValue, forKey: Key.lineWeightDigitModifier) }
+    }
+
     public func swatchColor(at index: Int) -> NSColor {
         guard swatches.indices.contains(index) else { return Self.defaultSwatches[0].nsColor }
         return swatches[index].nsColor
@@ -321,6 +354,7 @@ public final class BoardPrefs: ObservableObject {
         noteFontSize = 28.0
         backdropColor = ColorSwatch(r: 1.0, g: 1.0, b: 1.0, a: 0.98)
         swatches = Self.defaultSwatches
+        lineWeightDigitModifier = .option
     }
 
     private static func encodeSwatch(_ swatch: ColorSwatch, defaults: UserDefaults, key: String) {

@@ -49,16 +49,16 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.menu = buildActionMenu(includeQuit: true)
     }
 
-    private func buildActionMenu(includeQuit: Bool) -> NSMenu {
+    public func buildActionMenu(includeQuit: Bool) -> NSMenu {
         let menu = NSMenu(title: "AirChalk")
 
-        let drawTitle = coordinator.isBoardActive ? "Stop Screen Drawing" : "Draw on Screen"
+        let drawTitle = coordinator.isBoardActive ? L10n.text("menu.stop_draw") : L10n.text("menu.draw")
         let drawItem = NSMenuItem(title: drawTitle, action: #selector(toggleDrawing), keyEquivalent: "")
         drawItem.target = self
         menu.addItem(drawItem)
 
         if coordinator.isBoardActive {
-            let ctrlTitle = coordinator.controlsVisible ? "Hide Drawing Controls" : "Show Drawing Controls"
+            let ctrlTitle = coordinator.controlsVisible ? L10n.text("menu.hide_controls") : L10n.text("menu.show_controls")
             let ctrlItem = NSMenuItem(title: ctrlTitle, action: #selector(toggleControls), keyEquivalent: "")
             ctrlItem.target = self
             menu.addItem(ctrlItem)
@@ -67,7 +67,7 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         let haloItem = NSMenuItem(
-            title: coordinator.isHaloActive ? "Turn Off Cursor Highlight" : "Highlight Cursor",
+            title: coordinator.isHaloActive ? L10n.text("menu.halo_off") : L10n.text("menu.halo_on"),
             action: #selector(toggleHalo),
             keyEquivalent: ""
         )
@@ -76,7 +76,7 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(haloItem)
 
         let beamItem = NSMenuItem(
-            title: coordinator.isBeamActive ? "Turn Off Spotlight" : "Spotlight Cursor",
+            title: coordinator.isBeamActive ? L10n.text("menu.beam_off") : L10n.text("menu.beam_on"),
             action: #selector(toggleBeam),
             keyEquivalent: ""
         )
@@ -85,7 +85,7 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(beamItem)
 
         let loupeItem = NSMenuItem(
-            title: coordinator.isLoupeActive ? "Turn Off Zoom" : "Zoom Cursor",
+            title: coordinator.isLoupeActive ? L10n.text("menu.loupe_off") : L10n.text("menu.loupe_on"),
             action: #selector(toggleLoupe),
             keyEquivalent: ""
         )
@@ -95,31 +95,31 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let snapSave = NSMenuItem(title: "Save Screenshot", action: #selector(saveScreenshot), keyEquivalent: "")
+        let snapSave = NSMenuItem(title: L10n.text("menu.save_snapshot"), action: #selector(saveScreenshot), keyEquivalent: "")
         snapSave.target = self
         menu.addItem(snapSave)
 
-        let snapCopy = NSMenuItem(title: "Copy Screenshot to Clipboard", action: #selector(copyScreenshot), keyEquivalent: "")
+        let snapCopy = NSMenuItem(title: L10n.text("menu.copy_snapshot"), action: #selector(copyScreenshot), keyEquivalent: "")
         snapCopy.target = self
         menu.addItem(snapCopy)
 
         menu.addItem(.separator())
 
-        let shortcutsItem = NSMenuItem(title: "Drawing Shortcuts…", action: #selector(showCheatsheet), keyEquivalent: "")
+        let shortcutsItem = NSMenuItem(title: L10n.text("menu.shortcuts"), action: #selector(showCheatsheet), keyEquivalent: "")
         shortcutsItem.target = self
         menu.addItem(shortcutsItem)
 
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: L10n.text("menu.settings"), action: #selector(showSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let tourItem = NSMenuItem(title: "Welcome Tour…", action: #selector(showTour), keyEquivalent: "")
+        let tourItem = NSMenuItem(title: L10n.text("menu.tour"), action: #selector(showTour), keyEquivalent: "")
         tourItem.target = self
         menu.addItem(tourItem)
 
         if includeQuit {
             menu.addItem(.separator())
-            let quitItem = NSMenuItem(title: "Quit AirChalk", action: #selector(quitApp), keyEquivalent: "q")
+            let quitItem = NSMenuItem(title: L10n.text("menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
             quitItem.target = self
             menu.addItem(quitItem)
         }

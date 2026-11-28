@@ -101,7 +101,17 @@ public final class ScreenSnapper {
         }
     }
 
-    private func writePNG(_ image: CGImage, to url: URL) -> Bool {
+    public func encodePNGData(from image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
+    }
+
+    public func writePNG(_ image: CGImage, to url: URL) -> Bool {
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             return false
         }

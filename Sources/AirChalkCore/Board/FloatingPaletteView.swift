@@ -25,27 +25,45 @@ public final class FloatingPaletteView: NSView {
     private func buildUI() {
         wantsLayer = true
         layer?.cornerRadius = 14
-        layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.masksToBounds = false
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.28
+        layer?.shadowRadius = 12
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        let backdrop = NSVisualEffectView()
+        backdrop.material = .hudWindow
+        backdrop.blendingMode = .behindWindow
+        backdrop.state = .active
+        backdrop.wantsLayer = true
+        backdrop.layer?.cornerRadius = 14
+        backdrop.layer?.masksToBounds = true
+        backdrop.layer?.borderWidth = 1
+        backdrop.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(backdrop)
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 6
         stack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        backdrop.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: backdrop.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor)
         ])
 
         let grip = NSImageView(image: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag") ?? NSImage())
         grip.contentTintColor = .secondaryLabelColor
-        grip.toolTip = "Drag toolbar"
+        grip.toolTip = L10n.text("palette.drag")
         stack.addArrangedSubview(grip)
 
         for idx in 0..<5 {
@@ -54,7 +72,7 @@ public final class FloatingPaletteView: NSView {
             stack.addArrangedSubview(btn)
         }
 
-        gradientButton = makeIconButton(symbol: "sparkles", tooltip: "Random Gradient", action: #selector(handleGradient))
+        gradientButton = makeIconButton(symbol: "sparkles", tooltip: L10n.text("palette.gradient"), action: #selector(handleGradient))
         stack.addArrangedSubview(gradientButton)
 
         stack.addArrangedSubview(makeDivider())
@@ -68,8 +86,8 @@ public final class FloatingPaletteView: NSView {
 
         stack.addArrangedSubview(makeDivider())
 
-        stack.addArrangedSubview(makeIconButton(symbol: "eraser", tooltip: "Erase All / Selection", action: #selector(handleErase)))
-        stack.addArrangedSubview(makeIconButton(symbol: "xmark.circle.fill", tooltip: "Stop Drawing", action: #selector(handleClose)))
+        stack.addArrangedSubview(makeIconButton(symbol: "eraser", tooltip: L10n.text("palette.erase"), action: #selector(handleErase)))
+        stack.addArrangedSubview(makeIconButton(symbol: "xmark.circle.fill", tooltip: L10n.text("palette.stop"), action: #selector(handleClose)))
 
         refreshSwatches()
         layoutSubtreeIfNeeded()
@@ -211,7 +229,7 @@ public struct KeybindingCheatsheetView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("AirChalk Shortcuts")
+            Text(L10n.text("cheatsheet.title"))
                 .font(.title3.bold())
             Divider()
             ScrollView {

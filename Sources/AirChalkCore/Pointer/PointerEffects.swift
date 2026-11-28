@@ -5,6 +5,34 @@ import CoreMedia
 import ScreenCaptureKit
 import SwiftUI
 
+// MARK: - Pure Coordinate & Capture Math
+
+public enum PointerCoordinateMath {
+    public static func localPoint(global: CGPoint, in screenFrame: CGRect) -> CGPoint {
+        CGPoint(
+            x: global.x - screenFrame.origin.x,
+            y: screenFrame.height - (global.y - screenFrame.origin.y)
+        )
+    }
+
+    public static func loupeSourceRect(
+        screenFrame: CGRect,
+        pointerGlobal: CGPoint,
+        diameter: CGFloat,
+        magnification: CGFloat,
+        fullScreen: Bool
+    ) -> CGRect {
+        let zoom = max(1.25, magnification)
+        let local = localPoint(global: pointerGlobal, in: screenFrame)
+        let outputSize = fullScreen ? screenFrame.size : CGSize(width: diameter, height: diameter)
+        let srcW = min(screenFrame.width, outputSize.width / zoom)
+        let srcH = min(screenFrame.height, outputSize.height / zoom)
+        let clampedX = min(max(0, local.x - srcW / 2.0), max(0, screenFrame.width - srcW))
+        let clampedY = min(max(0, local.y - srcH / 2.0), max(0, screenFrame.height - srcH))
+        return CGRect(x: clampedX, y: clampedY, width: srcW, height: srcH)
+    }
+}
+
 // MARK: - Shared Pointer State
 
 @MainActor
@@ -432,26 +460,19 @@ public final class LoupeCaptureStream: NSObject, ObservableObject {
         let zoom = max(1.25, CGFloat(prefs.loupeMagnification))
         let scale = screen.backingScaleFactor
         let frame = screen.frame
+        let diameter = CGFloat(prefs.loupeDiameter)
 
-        let relX = pointerGlobal.x - frame.origin.x
-        let relYTopDown = frame.height - (pointerGlobal.y - frame.origin.y)
-
-        let outputPointsSize: CGSize
-        if prefs.loupeFullScreen {
-            outputPointsSize = frame.size
-        } else {
-            let side = CGFloat(prefs.loupeDiameter)
-            outputPointsSize = CGSize(width: side, height: side)
-        }
-
-        let srcW = min(frame.width, outputPointsSize.width / zoom)
-        let srcH = min(frame.height, outputPointsSize.height / zoom)
-
-        let clampedX = min(max(0, relX - srcW / 2.0), max(0, frame.width - srcW))
-        let clampedY = min(max(0, relYTopDown - srcH / 2.0), max(0, frame.height - srcH))
+        let outputPointsSize = prefs.loupeFullScreen ? frame.size : CGSize(width: diameter, height: diameter)
+        let sourceRect = PointerCoordinateMath.loupeSourceRect(
+            screenFrame: frame,
+            pointerGlobal: pointerGlobal,
+            diameter: diameter,
+            magnification: zoom,
+            fullScreen: prefs.loupeFullScreen
+        )
 
         let config = SCStreamConfiguration()
-        config.sourceRect = CGRect(x: clampedX, y: clampedY, width: srcW, height: srcH)
+        config.sourceRect = sourceRect
         config.width = max(16, Int(outputPointsSize.width * scale))
         config.height = max(16, Int(outputPointsSize.height * scale))
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)

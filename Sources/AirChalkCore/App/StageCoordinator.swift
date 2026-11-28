@@ -5,17 +5,22 @@ import SwiftUI
 public final class StageCoordinator {
     public static let shared = StageCoordinator()
 
+    private struct ScreenBoardSlot {
+        let panel: ChalkBoardPanel
+        let controller: ChalkBoardController
+    }
+
     public var onStateChanged: (() -> Void)?
 
     public private(set) var isBoardActive = false
     public private(set) var controlsVisible = true
+    public var activeBoardCount: Int { isBoardActive ? boardSlots.count : 0 }
 
     public var isHaloActive: Bool { haloController.isRunning }
     public var isBeamActive: Bool { beamController.isRunning }
     public var isLoupeActive: Bool { loupeController.isRunning }
 
-    private var boardPanel: ChalkBoardPanel?
-    private let boardController = ChalkBoardController()
+    private var boardSlots: [CGDirectDisplayID: ScreenBoardSlot] = [:]
     private let haloController = HaloEffectController()
     private let beamController = BeamEffectController()
     private let loupeController = LoupeEffectController()
@@ -25,10 +30,9 @@ public final class StageCoordinator {
     private var cheatsheetWindow: HostedWindowController<KeybindingCheatsheetView>?
     private var onboardingWindow: HostedWindowController<OnboardingSheet>?
     private var spaceObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
 
-    public init() {
-        wireBoardCallbacks()
-    }
+    public init() {}
 
     public func startServices() {
         HotkeyRegistry.shared.installGlobalHandler { [weak self] action in
@@ -43,25 +47,30 @@ public final class StageCoordinator {
         }
     }
 
-    private func wireBoardCallbacks() {
-        boardController.onRequestStop = { [weak self] in
+    private func wireBoardCallbacks(for controller: ChalkBoardController) {
+        controller.onRequestStop = { [weak self] in
             self?.stopBoard()
         }
-        boardController.onRequestSaveSnapshot = { screen in
+        controller.onRequestSaveSnapshot = { screen in
             ScreenSnapper.shared.saveSnapshot(of: screen)
         }
-        boardController.onRequestCopySnapshot = { screen in
+        controller.onRequestCopySnapshot = { screen in
             ScreenSnapper.shared.copySnapshotToClipboard(of: screen)
         }
-        boardController.onRequestToggleCheatsheet = { [weak self] in
+        controller.onRequestToggleCheatsheet = { [weak self] in
             self?.toggleCheatsheet()
         }
-        boardController.onShowStatusBanner = { [weak self] message in
+        controller.onShowStatusBanner = { [weak self] message in
             self?.bannerController.show(message: message)
         }
     }
 
-    // MARK: - Board Lifecycle
+    private static func displayID(for screen: NSScreen, fallbackIndex: Int) -> CGDirectDisplayID {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID)
+            ?? CGDirectDisplayID(fallbackIndex + 1)
+    }
+
+    // MARK: - Board Lifecycle (Multi-Monitor)
 
     public func toggleBoard(showControls: Bool = true) {
         if isBoardActive {
@@ -72,26 +81,11 @@ public final class StageCoordinator {
     }
 
     public func startBoard(showControls: Bool = true) {
-        let screen = NSScreen.screenContainingPointer ?? NSScreen.main
-        let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        if boardPanel == nil {
-            let panel = ChalkBoardPanel(frame: frame)
-            panel.contentViewController = boardController
-            boardPanel = panel
-        } else {
-            boardPanel?.setFrame(frame, display: true)
-        }
-
         controlsVisible = showControls
         isBoardActive = true
-        boardController.view.frame = NSRect(origin: .zero, size: frame.size)
-        boardController.prepareSession(showControls: showControls)
+        reconcileBoardScreens(showControls: showControls, prepareNewSession: true)
 
-        boardPanel?.orderFrontRegardless()
-        if !GeneralPrefs.shared.passthroughFirst {
-            boardPanel?.makeKey()
-        } else if !GeneralPrefs.shared.mutePassthroughBanner {
+        if GeneralPrefs.shared.passthroughFirst && !GeneralPrefs.shared.mutePassthroughBanner {
             let keyLabel = GeneralPrefs.shared.passthroughKey.label
             bannerController.show(
                 message: "Interactive Mode active. Hold \(keyLabel) to draw on screen.",
@@ -103,28 +97,96 @@ public final class StageCoordinator {
             )
         }
 
-        installSpaceTracking()
+        installSpaceAndScreenTracking()
         onStateChanged?()
+    }
+
+    private func reconcileBoardScreens(showControls: Bool, prepareNewSession: Bool) {
+        let screens = NSScreen.screens
+        let pointerScreen = NSScreen.screenContainingPointer ?? NSScreen.main ?? screens.first
+        var activeIDs = Set<CGDirectDisplayID>()
+        var keyPanel: ChalkBoardPanel?
+
+        if screens.isEmpty {
+            let fallbackID: CGDirectDisplayID = 0
+            activeIDs.insert(fallbackID)
+            let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let slot = obtainSlot(for: fallbackID, frame: frame)
+            slot.panel.setFrame(frame, display: true)
+            slot.controller.view.frame = NSRect(origin: .zero, size: frame.size)
+            if prepareNewSession {
+                slot.controller.prepareSession(showControls: showControls)
+            } else {
+                slot.controller.setControlsVisible(showControls)
+            }
+            slot.panel.orderFrontRegardless()
+            keyPanel = slot.panel
+        } else {
+            for (index, screen) in screens.enumerated() {
+                let id = Self.displayID(for: screen, fallbackIndex: index)
+                activeIDs.insert(id)
+                let frame = screen.frame
+                let slot = obtainSlot(for: id, frame: frame)
+                slot.panel.setFrame(frame, display: true)
+                slot.controller.view.frame = NSRect(origin: .zero, size: frame.size)
+                if prepareNewSession {
+                    slot.controller.prepareSession(showControls: showControls)
+                } else {
+                    slot.controller.setControlsVisible(showControls)
+                }
+                slot.panel.orderFrontRegardless()
+                if screen == pointerScreen {
+                    keyPanel = slot.panel
+                }
+            }
+        }
+
+        for (id, slot) in boardSlots where !activeIDs.contains(id) {
+            slot.controller.teardownSession()
+            slot.panel.orderOut(nil)
+            boardSlots.removeValue(forKey: id)
+        }
+
+        if !GeneralPrefs.shared.passthroughFirst {
+            keyPanel?.makeKey()
+        }
+    }
+
+    private func obtainSlot(for id: CGDirectDisplayID, frame: NSRect) -> ScreenBoardSlot {
+        if let existing = boardSlots[id] {
+            return existing
+        }
+        let controller = ChalkBoardController()
+        wireBoardCallbacks(for: controller)
+        let panel = ChalkBoardPanel(frame: frame)
+        panel.contentViewController = controller
+        let slot = ScreenBoardSlot(panel: panel, controller: controller)
+        boardSlots[id] = slot
+        return slot
     }
 
     public func stopBoard() {
         guard isBoardActive else { return }
         isBoardActive = false
-        removeSpaceTracking()
-        boardController.teardownSession()
-        boardPanel?.orderOut(nil)
+        removeSpaceAndScreenTracking()
+        for slot in boardSlots.values {
+            slot.controller.teardownSession()
+            slot.panel.orderOut(nil)
+        }
         onStateChanged?()
     }
 
     public func toggleBoardControls() {
         guard isBoardActive else { return }
         controlsVisible.toggle()
-        boardController.setControlsVisible(controlsVisible)
+        for slot in boardSlots.values {
+            slot.controller.setControlsVisible(controlsVisible)
+        }
         onStateChanged?()
     }
 
-    private func installSpaceTracking() {
-        removeSpaceTracking()
+    private func installSpaceAndScreenTracking() {
+        removeSpaceAndScreenTracking()
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
@@ -132,15 +194,31 @@ public final class StageCoordinator {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isBoardActive else { return }
-                self.boardPanel?.orderFrontRegardless()
+                for slot in self.boardSlots.values {
+                    slot.panel.orderFrontRegardless()
+                }
+            }
+        }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isBoardActive else { return }
+                self.reconcileBoardScreens(showControls: self.controlsVisible, prepareNewSession: false)
             }
         }
     }
 
-    private func removeSpaceTracking() {
+    private func removeSpaceAndScreenTracking() {
         if let obs = spaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             spaceObserver = nil
+        }
+        if let obs = screenObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenObserver = nil
         }
     }
 
@@ -190,7 +268,7 @@ public final class StageCoordinator {
             onStateChanged?()
         }
         bannerController.show(
-            message: prefs.loupeFullScreen ? "Full Screen Zoom enabled" : "Windowed Zoom enabled",
+            message: prefs.loupeFullScreen ? L10n.text("banner.fullscreen_zoom_on") : L10n.text("banner.fullscreen_zoom_off"),
             duration: 1.8
         )
     }
@@ -200,7 +278,7 @@ public final class StageCoordinator {
     public func showPreferences() {
         if preferencesWindow == nil {
             preferencesWindow = HostedWindowController(
-                title: "AirChalk Settings",
+                title: "AirChalk \(L10n.text("tab.general"))",
                 size: NSSize(width: 580, height: 500),
                 resizable: false,
                 content: PreferencesScene()
@@ -216,7 +294,7 @@ public final class StageCoordinator {
         }
         if cheatsheetWindow == nil {
             cheatsheetWindow = HostedWindowController(
-                title: "AirChalk Shortcuts",
+                title: L10n.text("cheatsheet.title"),
                 size: NSSize(width: 380, height: 480),
                 resizable: false,
                 content: KeybindingCheatsheetView()
@@ -228,7 +306,7 @@ public final class StageCoordinator {
     public func showOnboarding() {
         if onboardingWindow == nil {
             onboardingWindow = HostedWindowController(
-                title: "Welcome to AirChalk",
+                title: L10n.text("onboarding.title"),
                 size: NSSize(width: 460, height: 320),
                 resizable: false,
                 content: OnboardingSheet { [weak self] in
@@ -241,7 +319,7 @@ public final class StageCoordinator {
 
     // MARK: - Global Action Dispatch
 
-    private func handleGlobalAction(_ action: GlobalAction) {
+    public func handleGlobalAction(_ action: GlobalAction) {
         switch action {
         case .toggleBoard:
             toggleBoard(showControls: true)

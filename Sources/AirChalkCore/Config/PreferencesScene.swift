@@ -7,15 +7,15 @@ public struct PreferencesScene: View {
     public var body: some View {
         TabView {
             GeneralTab()
-                .tabItem { Label("General", systemImage: "gearshape") }
+                .tabItem { Label(L10n.text("tab.general"), systemImage: "gearshape") }
             BoardTab()
-                .tabItem { Label("Drawing", systemImage: "scribble.variable") }
+                .tabItem { Label(L10n.text("tab.drawing"), systemImage: "scribble.variable") }
             PointerTab()
-                .tabItem { Label("Pointer", systemImage: "cursorarrow.motionlines") }
+                .tabItem { Label(L10n.text("tab.pointer"), systemImage: "cursorarrow.motionlines") }
             HotkeysTab()
-                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                .tabItem { Label(L10n.text("tab.shortcuts"), systemImage: "keyboard") }
             AboutTab()
-                .tabItem { Label("About", systemImage: "info.circle") }
+                .tabItem { Label(L10n.text("tab.about"), systemImage: "info.circle") }
         }
         .padding(16)
         .frame(width: 560, height: 470)
@@ -95,6 +95,11 @@ private struct BoardTab: View {
                     get: { board.backdropColor.color },
                     set: { board.backdropColor = ColorSwatch(nsColor: NSColor($0)) }
                 ))
+                Picker("Quick Line Weight Modifier (1–9)", selection: $board.lineWeightDigitModifier) {
+                    ForEach(DigitModifierOption.allCases, id: \.self) { opt in
+                        Text(opt.label).tag(opt)
+                    }
+                }
             }
 
             Section("Auto-Fade") {
@@ -185,6 +190,10 @@ private struct PointerTab: View {
                 Slider(value: $ptr.loupeMagnification, in: 1.5...5.0, step: 0.25) {
                     Text("Magnification (\(String(format: "%.2f", ptr.loupeMagnification))x)")
                 }
+                ColorPicker("Border Color", selection: Binding(
+                    get: { ptr.loupeBorderColor.color },
+                    set: { ptr.loupeBorderColor = ColorSwatch(nsColor: NSColor($0)) }
+                ))
                 Toggle("Full Screen Zoom", isOn: $ptr.loupeFullScreen)
                 Toggle("Dim background outside zoom", isOn: $ptr.loupeDimOutside)
             }
@@ -238,9 +247,21 @@ private struct HotkeysTab: View {
                     }
                 }
             }
-            HStack {
+            HStack(spacing: 8) {
+                Button(L10n.text("shortcuts.clear_global")) {
+                    registry.clearAllGlobal()
+                    conflictMessage = nil
+                }
+                Button(L10n.text("shortcuts.clear_cursor")) {
+                    registry.clearCursorGlobalShortcuts()
+                    conflictMessage = nil
+                }
+                Button(L10n.text("shortcuts.clear_board")) {
+                    registry.clearAllBoard()
+                    conflictMessage = nil
+                }
                 Spacer()
-                Button("Reset Shortcuts to Default") {
+                Button(L10n.text("shortcuts.reset_all")) {
                     registry.resetAllToDefaults()
                     conflictMessage = nil
                 }
@@ -278,7 +299,7 @@ public struct OnboardingSheet: View {
             Image(systemName: "scribble.variable")
                 .font(.system(size: 48))
                 .foregroundColor(.accentColor)
-            Text("Welcome to AirChalk")
+            Text(L10n.text("onboarding.title"))
                 .font(.title.bold())
             VStack(alignment: .leading, spacing: 10) {
                 Label("Draw freehand strokes, arrows, shapes, and text over any app or fullscreen slide.", systemImage: "pencil.tip.crop.circle")
@@ -288,7 +309,7 @@ public struct OnboardingSheet: View {
             .font(.system(size: 13))
             .padding(.horizontal, 12)
 
-            Button("Get Started") {
+            Button(L10n.text("onboarding.cta")) {
                 GeneralPrefs.shared.onboardingCompleted = true
                 onFinish()
             }

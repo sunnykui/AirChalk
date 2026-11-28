@@ -219,6 +219,9 @@ public final class HotkeyRegistry: ObservableObject {
             if let conflict = globalBindings.first(where: { $0.key != action && $0.value == combo }) {
                 return .conflict(existingTitle: conflict.key.title)
             }
+            if let boardConflict = boardBindings.first(where: { $0.value == combo }) {
+                return .conflict(existingTitle: boardConflict.key.title)
+            }
             globalBindings[action] = combo
         } else {
             globalBindings.removeValue(forKey: action)
@@ -258,6 +261,28 @@ public final class HotkeyRegistry: ObservableObject {
         saveBindings()
         reregisterAllCarbonHotkeys()
         objectWillChange.send()
+    }
+
+    public func clearCursorGlobalShortcuts() {
+        let cursorActions: [GlobalAction] = [
+            .toggleHalo, .toggleBeam, .toggleLoupe,
+            .enlargePointerFX, .shrinkPointerFX,
+            .zoomIn, .zoomOut, .toggleFullScreenZoom
+        ]
+        for action in cursorActions {
+            globalBindings.removeValue(forKey: action)
+        }
+        saveBindings()
+        reregisterAllCarbonHotkeys()
+        objectWillChange.send()
+    }
+
+    public func resetGlobalBinding(for action: GlobalAction) -> BindingAssignmentResult {
+        setGlobalBinding(action.defaultCombo, for: action)
+    }
+
+    public func resetBoardBinding(for action: BoardAction) -> BindingAssignmentResult {
+        setBoardBinding(action.defaultCombo, for: action)
     }
 
     public func clearAllBoard() {
