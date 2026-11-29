@@ -282,11 +282,11 @@ public struct KeybindingCheatsheetView: View {
                     }
                     Divider().padding(.vertical, 4)
                     Group {
-                        Text("• Hold ⇧ while drawing: straight line / square / circle")
-                        Text("• Hold ⌥ while drawing rect/circle: semi-transparent fill")
-                        Text("• Hold ⌃ while drawing: toggle auto-fade")
-                        Text("• Hold ⌘: select, drag, copy/paste or delete items")
-                        Text("• Press Esc: exit text editing")
+                        Text(L10n.text("tip.shift"))
+                        Text(L10n.text("tip.option"))
+                        Text(L10n.text("tip.control"))
+                        Text(L10n.text("tip.command"))
+                        Text(L10n.text("tip.esc"))
                     }
                     .font(.caption)
                     .foregroundColor(.secondary)

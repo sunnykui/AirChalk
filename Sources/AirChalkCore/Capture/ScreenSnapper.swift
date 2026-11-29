@@ -15,7 +15,7 @@ public final class ScreenSnapper {
     public func saveSnapshot(of screen: NSScreen) {
         Task {
             guard let image = await captureDisplayImage(screen: screen) else {
-                postNotification(body: "Unable to capture screen. Check Screen Recording permission.")
+                postNotification(body: L10n.text("snap.no_permission"))
                 return
             }
             guard let directory = resolveSaveDirectory() else { return }
@@ -27,9 +27,9 @@ public final class ScreenSnapper {
             let dest = directory.appendingPathComponent(filename)
             if writePNG(image, to: dest) {
                 playShutterSound()
-                postNotification(body: "Saved snapshot to \(dest.lastPathComponent)")
+                postNotification(body: String(format: L10n.text("snap.saved"), dest.lastPathComponent))
             } else {
-                postNotification(body: "Failed to save snapshot.")
+                postNotification(body: L10n.text("snap.failed"))
             }
         }
     }
@@ -37,7 +37,7 @@ public final class ScreenSnapper {
     public func copySnapshotToClipboard(of screen: NSScreen) {
         Task {
             guard let image = await captureDisplayImage(screen: screen) else {
-                postNotification(body: "Unable to capture screen. Check Screen Recording permission.")
+                postNotification(body: L10n.text("snap.no_permission"))
                 return
             }
             let nsImage = NSImage(cgImage: image, size: screen.frame.size)
@@ -45,13 +45,13 @@ public final class ScreenSnapper {
             pasteboard.clearContents()
             pasteboard.writeObjects([nsImage])
             playShutterSound()
-            postNotification(body: "Snapshot copied to clipboard.")
+            postNotification(body: L10n.text("snap.copied"))
         }
     }
 
     public func chooseSnapshotDirectory() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "Choose Folder for AirChalk Snapshots"
+        panel.title = L10n.text("snap.choose_title")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true

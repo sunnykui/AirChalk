@@ -16,7 +16,7 @@ public final class ChalkNoteEditor: NSTextView {
 
     private var dragOrigin: CGPoint?
 
-    public static let placeholderText = "Type note…"
+    public static var placeholderText: String { L10n.text("note.placeholder") }
 
     public override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
         super.init(frame: frameRect, textContainer: container)

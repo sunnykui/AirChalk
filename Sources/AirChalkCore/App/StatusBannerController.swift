@@ -28,7 +28,7 @@ private struct StatusBannerView: View {
             if showMuteOption {
                 HStack {
                     Spacer()
-                    Button("Don't show again", action: onMute)
+                    Button(L10n.text("banner.mute"), action: onMute)
                         .buttonStyle(.link)
                         .font(.caption)
                 }

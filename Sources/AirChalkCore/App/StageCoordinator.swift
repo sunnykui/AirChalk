@@ -93,7 +93,7 @@ public final class StageCoordinator {
         if GeneralPrefs.shared.passthroughFirst && !GeneralPrefs.shared.mutePassthroughBanner {
             let keyLabel = GeneralPrefs.shared.passthroughKey.label
             bannerController.show(
-                message: "Interactive Mode active. Hold \(keyLabel) to draw on screen.",
+                message: String(format: L10n.text("banner.interactive"), keyLabel),
                 duration: 4.0,
                 allowMute: true,
                 onMute: {
@@ -253,13 +253,13 @@ public final class StageCoordinator {
         let prefs = PointerPrefs.shared
         if loupeController.isRunning {
             prefs.loupeDiameter = min(max(prefs.loupeDiameter + delta, 120), 600)
-            bannerController.show(message: "Zoom size: \(Int(prefs.loupeDiameter)) pt", duration: 1.5)
+            bannerController.show(message: String(format: L10n.text("banner.zoom_size"), Int(prefs.loupeDiameter)), duration: 1.5)
         } else if beamController.isRunning {
             prefs.beamDiameter = min(max(prefs.beamDiameter + delta, 80), 600)
-            bannerController.show(message: "Spotlight size: \(Int(prefs.beamDiameter)) pt", duration: 1.5)
+            bannerController.show(message: String(format: L10n.text("banner.spot_size"), Int(prefs.beamDiameter)), duration: 1.5)
         } else if haloController.isRunning {
             prefs.haloDiameter = min(max(prefs.haloDiameter + delta, 24), 220)
-            bannerController.show(message: "Highlight size: \(Int(prefs.haloDiameter)) pt", duration: 1.5)
+            bannerController.show(message: String(format: L10n.text("banner.halo_size"), Int(prefs.haloDiameter)), duration: 1.5)
         }
     }
 
@@ -267,7 +267,7 @@ public final class StageCoordinator {
         guard loupeController.isRunning else { return }
         let prefs = PointerPrefs.shared
         prefs.loupeMagnification = min(max(prefs.loupeMagnification + delta, 1.25), 6.0)
-        bannerController.show(message: String(format: "Zoom level: %.1fx", prefs.loupeMagnification), duration: 1.5)
+        bannerController.show(message: String(format: L10n.text("banner.zoom_level"), prefs.loupeMagnification), duration: 1.5)
     }
 
     public func toggleFullScreenZoom() {

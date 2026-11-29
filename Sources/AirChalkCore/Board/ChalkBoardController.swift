@@ -20,6 +20,9 @@ public final class ChalkBoardController: NSViewController {
         let noteFontSize: CGFloat
         let noteColor: NSColor
         let noteRandomColor: Bool
+        var labelText: String? = nil
+        var labelFontSize: CGFloat = 0
+        var shadowOpacity: Float = 0
     }
 
     public var onRequestStop: (() -> Void)?
@@ -68,6 +71,8 @@ public final class ChalkBoardController: NSViewController {
 
     private let paletteDock = FloatingPaletteView(frame: .zero)
     private let cursorBadge = CursorToolBadgeView(frame: .zero)
+    // Strokes live in their own layer-hosting subview so AppKit subview ordering (blur, notes, dock) stays predictable.
+    private let strokeHost = NSView()
     private var trackingArea: NSTrackingArea?
 
     private var localKeyMonitor: Any?
@@ -80,6 +85,10 @@ public final class ChalkBoardController: NSViewController {
         let canvas = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.clear.cgColor
+        strokeHost.frame = canvas.bounds
+        strokeHost.autoresizingMask = [.width, .height]
+        strokeHost.wantsLayer = true
+        canvas.addSubview(strokeHost)
         self.view = canvas
     }
 
@@ -231,8 +240,19 @@ public final class ChalkBoardController: NSViewController {
             selectionMode = true
             NSCursor.arrow.set()
         } else if !cmdDown && selectionMode && !draggingSelection {
-            exitSelectionMode()
+            // Keep the selection after releasing ⌘ so Delete / arrows / E / ⌘C still act on it.
+            if selectedItems.isEmpty {
+                exitSelectionMode()
+            } else {
+                selectionMode = false
+                marqueeLayer?.removeFromSuperlayer()
+                marqueeLayer = nil
+            }
         }
+    }
+
+    public func releaseSelectionModifier() {
+        handleModifierChange([])
     }
 
     public static func shouldIgnoreMouseEvents(passthroughFirst: Bool, triggerPressed: Bool) -> Bool {
@@ -285,7 +305,11 @@ public final class ChalkBoardController: NSViewController {
             return false
         }
 
-        if event.keyCode == 53 { // Escape exits board
+        if event.keyCode == 53 { // Escape clears selection first, then exits board
+            if !selectedItems.isEmpty {
+                exitSelectionMode()
+                return true
+            }
             onRequestStop?()
             return true
         }
@@ -313,7 +337,7 @@ public final class ChalkBoardController: NSViewController {
            let chars = event.charactersIgnoringModifiers,
            let digit = Int(chars), (1...9).contains(digit) {
             boardPrefs.strokeWidth = Double(digit * 3)
-            onShowStatusBanner?("Line weight set to \(digit)")
+            onShowStatusBanner?(String(format: L10n.text("banner.weight_digit"), digit))
             return true
         }
 
@@ -366,10 +390,10 @@ public final class ChalkBoardController: NSViewController {
             onShowStatusBanner?(touchDrawEnabled ? L10n.text("banner.touch_on") : L10n.text("banner.touch_off"))
         case .increaseStroke:
             boardPrefs.strokeWidth = min(30, boardPrefs.strokeWidth + 2)
-            onShowStatusBanner?("Line weight: \(Int(boardPrefs.strokeWidth)) pt")
+            onShowStatusBanner?(String(format: L10n.text("banner.weight"), Int(boardPrefs.strokeWidth)))
         case .decreaseStroke:
             boardPrefs.strokeWidth = max(1, boardPrefs.strokeWidth - 2)
-            onShowStatusBanner?("Line weight: \(Int(boardPrefs.strokeWidth)) pt")
+            onShowStatusBanner?(String(format: L10n.text("banner.weight"), Int(boardPrefs.strokeWidth)))
         case .eraseAll:
             eraseSelectionOrAll()
         case .undo:
@@ -405,10 +429,10 @@ public final class ChalkBoardController: NSViewController {
             view.layer?.backgroundColor = NSColor.clear.cgColor
             onShowStatusBanner?(L10n.text("banner.backdrop_off"))
         case .whiteboard:
-            view.layer?.backgroundColor = boardPrefs.backdropColor.nsColor.cgColor
+            view.layer?.backgroundColor = boardPrefs.backdropColor.nsColor.withAlphaComponent(1.0).cgColor
             onShowStatusBanner?(L10n.text("banner.backdrop_whiteboard"))
         case .blackboard:
-            view.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 0.96).cgColor
+            view.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0).cgColor
             onShowStatusBanner?(L10n.text("banner.backdrop_blackboard"))
         case .frosted:
             view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -417,7 +441,7 @@ public final class ChalkBoardController: NSViewController {
             fx.material = .hudWindow
             fx.blendingMode = .behindWindow
             fx.state = .active
-            view.addSubview(fx, positioned: .below, relativeTo: view.subviews.first)
+            view.addSubview(fx, positioned: .below, relativeTo: strokeHost)
             frostedBackdropView = fx
             onShowStatusBanner?(L10n.text("banner.backdrop_frosted"))
         }
@@ -473,6 +497,15 @@ public final class ChalkBoardController: NSViewController {
             return
         }
 
+        if !selectedItems.isEmpty {
+            if let hit = itemAt(pt), selectedItems.contains(hit) {
+                selectionMode = true
+                beginDraggingSelection(from: pt)
+                return
+            }
+            clearSelection()
+        }
+
         if activeTool == .note {
             spawnNoteEditor(at: pt)
             return
@@ -502,6 +535,7 @@ public final class ChalkBoardController: NSViewController {
         let pt = view.convert(event.locationInWindow, from: nil)
         if selectionMode {
             handleSelectionMouseUp(at: pt)
+            if !event.modifierFlags.contains(.command) { selectionMode = false }
             return
         }
         finishStroke(at: pt)
@@ -528,24 +562,10 @@ public final class ChalkBoardController: NSViewController {
         badge.shadowRadius = 4
         badge.shadowOffset = CGSize(width: 0, height: -2)
 
-        let textLayer = CATextLayer()
-        let fontSize = radius * 1.08
-        textLayer.string = "\(number)"
-        textLayer.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
-        textLayer.fontSize = fontSize
-        textLayer.foregroundColor = NSColor.white.cgColor
-        textLayer.alignmentMode = .center
-        textLayer.contentsScale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        textLayer.frame = CGRect(
-            x: circleRect.minX,
-            y: circleRect.midY - fontSize * 0.62,
-            width: circleRect.width,
-            height: fontSize * 1.25
-        )
-        badge.addSublayer(textLayer)
+        attachStampLabel("\(number)", fontSize: radius * 1.08, to: badge, bounds: circleRect)
 
         strokeLayers.append(badge)
-        view.layer?.insertSublayer(badge, below: paletteDock.layer)
+        strokeHost.layer?.addSublayer(badge)
         recordUndoGroup {
             registerAddStrokeUndo(shape: badge, gradient: nil)
         }
@@ -591,10 +611,10 @@ public final class ChalkBoardController: NSViewController {
             let grad = GradientPalette.makeLayer(bounds: view.bounds, mask: shape)
             activeGradientLayer = grad
             gradientMaskPairs[shape] = grad
-            view.layer?.insertSublayer(grad, below: paletteDock.layer)
+            strokeHost.layer?.addSublayer(grad)
         } else {
             activeGradientLayer = nil
-            view.layer?.insertSublayer(shape, below: paletteDock.layer)
+            strokeHost.layer?.addSublayer(shape)
         }
 
         recordUndoGroup {
@@ -791,6 +811,8 @@ public final class ChalkBoardController: NSViewController {
             if let path = shape.path {
                 let hitPath = path.copy(strokingWithWidth: max(12, shape.lineWidth + 8), lineCap: .round, lineJoin: .round, miterLimit: 4)
                 if hitPath.contains(point) { return .stroke(shape) }
+                let filled = (shape.fillColor?.alpha ?? 0) > 0.01
+                if filled && path.contains(point) { return .stroke(shape) }
             }
         }
         return nil
@@ -893,6 +915,22 @@ public final class ChalkBoardController: NSViewController {
         }
     }
 
+    private func attachStampLabel(_ text: String, fontSize: CGFloat, to layer: CAShapeLayer, bounds: CGRect) {
+        let textLayer = CATextLayer()
+        textLayer.string = text
+        textLayer.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+        textLayer.fontSize = fontSize
+        textLayer.foregroundColor = NSColor.white.cgColor
+        textLayer.alignmentMode = .center
+        textLayer.contentsScale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        layer.addSublayer(textLayer)
+        recenterSublayerLabels(in: layer, bounds: bounds)
+    }
+
+    public func stampLabels() -> [String] {
+        strokeLayers.compactMap { ($0.sublayers?.compactMap { $0 as? CATextLayer }.first?.string) as? String }
+    }
+
     private func recenterSublayerLabels(in layer: CAShapeLayer, bounds: CGRect) {
         guard let sublayers = layer.sublayers else { return }
         for sub in sublayers {
@@ -928,6 +966,7 @@ public final class ChalkBoardController: NSViewController {
             switch item {
             case .stroke(let layer):
                 let grad = gradientMaskPairs[layer]
+                let label = layer.sublayers?.compactMap { $0 as? CATextLayer }.first
                 return ClipboardSnapshot(
                     path: layer.path,
                     strokeColor: layer.strokeColor,
@@ -939,7 +978,10 @@ public final class ChalkBoardController: NSViewController {
                     noteOrigin: nil,
                     noteFontSize: 0,
                     noteColor: .clear,
-                    noteRandomColor: false
+                    noteRandomColor: false,
+                    labelText: label?.string as? String,
+                    labelFontSize: label?.fontSize ?? 0,
+                    shadowOpacity: layer.shadowOpacity
                 )
             case .note(let editor):
                 return ClipboardSnapshot(
@@ -957,7 +999,7 @@ public final class ChalkBoardController: NSViewController {
                 )
             }
         }
-        onShowStatusBanner?("Copied \(clipboardBuffer.count) item(s)")
+        onShowStatusBanner?(String(format: L10n.text("banner.copied"), clipboardBuffer.count))
     }
 
     private func pasteClipboardItems() {
@@ -977,6 +1019,15 @@ public final class ChalkBoardController: NSViewController {
                     clone.lineWidth = snap.lineWidth
                     clone.lineJoin = .round
                     clone.lineCap = .round
+                    if snap.shadowOpacity > 0 {
+                        clone.shadowColor = NSColor.black.cgColor
+                        clone.shadowOpacity = snap.shadowOpacity
+                        clone.shadowRadius = 4
+                        clone.shadowOffset = CGSize(width: 0, height: -2)
+                    }
+                    if let labelText = snap.labelText {
+                        attachStampLabel(labelText, fontSize: snap.labelFontSize, to: clone, bounds: offsetPath.boundingBoxOfPath)
+                    }
                     strokeLayers.append(clone)
 
                     if snap.hasGradient {
@@ -987,10 +1038,10 @@ public final class ChalkBoardController: NSViewController {
                         grad.endPoint = CGPoint(x: 1, y: 1)
                         grad.mask = clone
                         gradientMaskPairs[clone] = grad
-                        view.layer?.insertSublayer(grad, below: paletteDock.layer)
+                        strokeHost.layer?.addSublayer(grad)
                         registerAddStrokeUndo(shape: clone, gradient: grad)
                     } else {
-                        view.layer?.insertSublayer(clone, below: paletteDock.layer)
+                        strokeHost.layer?.addSublayer(clone)
                         registerAddStrokeUndo(shape: clone, gradient: nil)
                     }
                 } else if let text = snap.noteText, let origin = snap.noteOrigin {
@@ -1059,9 +1110,9 @@ public final class ChalkBoardController: NSViewController {
                         if let grad {
                             grad.mask = shape
                             target.gradientMaskPairs[shape] = grad
-                            target.view.layer?.insertSublayer(grad, below: target.paletteDock.layer)
+                            target.strokeHost.layer?.addSublayer(grad)
                         } else {
-                            target.view.layer?.insertSublayer(shape, below: target.paletteDock.layer)
+                            target.strokeHost.layer?.addSublayer(shape)
                         }
                     }
                     for note in removedNotes {
@@ -1112,9 +1163,9 @@ public final class ChalkBoardController: NSViewController {
                 if let gradient {
                     gradient.mask = shape
                     redoTarget.gradientMaskPairs[shape] = gradient
-                    redoTarget.view.layer?.insertSublayer(gradient, below: redoTarget.paletteDock.layer)
+                    redoTarget.strokeHost.layer?.addSublayer(gradient)
                 } else {
-                    redoTarget.view.layer?.insertSublayer(shape, below: redoTarget.paletteDock.layer)
+                    redoTarget.strokeHost.layer?.addSublayer(shape)
                 }
                 redoTarget.registerAddStrokeUndo(shape: shape, gradient: gradient)
             }

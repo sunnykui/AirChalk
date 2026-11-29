@@ -368,7 +368,7 @@ public struct KeyCaptureButton: View {
 
     public var body: some View {
         HStack(spacing: 4) {
-            Button(isRecording ? "Press keys…" : (combo?.displayString ?? "Record")) {
+            Button(isRecording ? L10n.text("rec.press") : (combo?.displayString ?? L10n.text("rec.record"))) {
                 toggleRecording()
             }
             .buttonStyle(.bordered)

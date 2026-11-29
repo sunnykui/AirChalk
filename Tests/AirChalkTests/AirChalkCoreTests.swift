@@ -602,4 +602,30 @@ struct AirChalkCoreTests {
         controller.performAction(.toggleWhiteboard)
         #expect(controller.currentBackdropMode == .transparent)
     }
+
+    @Test("Selection survives ⌘ release so Delete/E/copy act on it; pasted stamps keep their numbers")
+    @MainActor
+    func selectionPersistsAndStampPasteKeepsLabel() {
+        let controller = ChalkBoardController()
+        controller.loadView()
+        controller.viewDidLoad()
+
+        controller.performAction(.toolStamp)
+        controller.placeStamp(at: CGPoint(x: 100, y: 100))
+        controller.placeStamp(at: CGPoint(x: 400, y: 400))
+        #expect(controller.stampLabels() == ["1", "2"])
+
+        controller.selectAllInRect(CGRect(x: 60, y: 60, width: 80, height: 80))
+        controller.releaseSelectionModifier()
+        #expect(controller.selectedCount == 1)
+
+        controller.performAction(.copySelection)
+        controller.performAction(.pasteSelection)
+        #expect(controller.stampLabels() == ["1", "2", "1"])
+
+        controller.selectAllInRect(CGRect(x: 360, y: 360, width: 80, height: 80))
+        controller.releaseSelectionModifier()
+        controller.performAction(.eraseAll)
+        #expect(controller.stampLabels() == ["1", "1"])
+    }
 }
