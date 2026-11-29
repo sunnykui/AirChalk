@@ -859,4 +859,76 @@ struct AirChalkCoreTests {
             #expect(editor.selectedRange() == NSRange(location: 0, length: 14))
         }
     }
+
+    // MARK: - 11. Decoupled CanvasStore, CanvasSelectionController & Isolated DI
+
+    @Test("CanvasStore and CanvasSelectionController operate independently with symmetric undo/redo")
+    @MainActor
+    func canvasStoreAndSelectionControllerStandalone() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        root.wantsLayer = true
+        let strokeHost = NSView(frame: root.bounds)
+        strokeHost.wantsLayer = true
+        root.addSubview(strokeHost)
+
+        let store = CanvasStore()
+        store.attachViews(canvasView: root, strokeHost: strokeHost, paletteDock: strokeHost)
+        let selection = CanvasSelectionController(store: store)
+        selection.overlayView = root
+
+        let shape = CAShapeLayer()
+        shape.frame = root.bounds
+        shape.lineWidth = 4
+        shape.strokeColor = NSColor.systemBlue.cgColor
+        shape.path = GeometryBuilder.straightLinePath(from: CGPoint(x: 50, y: 50), to: CGPoint(x: 150, y: 50))
+        store.addStroke(shape, gradient: nil)
+        #expect(store.strokeCount == 1)
+
+        // Select, translate, undo translation, and redo translation
+        selection.selectAll(in: CGRect(x: 40, y: 40, width: 120, height: 20))
+        #expect(selection.selectedCount == 1)
+        selection.moveSelection(dx: 30, dy: 40)
+        #expect(shape.path?.boundingBoxOfPath.minX == 80)
+        #expect(shape.path?.boundingBoxOfPath.minY == 90)
+
+        store.undoManager.undo()
+        #expect(shape.path?.boundingBoxOfPath.minX == 50)
+        store.undoManager.redo()
+        #expect(shape.path?.boundingBoxOfPath.minX == 80)
+
+        // Batch remove supports both undo and redo
+        let removed = selection.consumeSelectedItemsForRemoval()
+        store.removeItems(removed)
+        #expect(store.strokeCount == 0)
+        store.undoManager.undo()
+        #expect(store.strokeCount == 1)
+        store.undoManager.redo()
+        #expect(store.strokeCount == 0)
+    }
+
+    @Test("ChalkBoardController accepts isolated preference stores without touching global singletons")
+    @MainActor
+    func chalkBoardControllerIsolatedDependencyInjection() {
+        let suiteName = "com.airchalk.test.di.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: suiteName)!
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+
+        let customBoardPrefs = BoardPrefs(defaults: isolatedDefaults)
+        let customGeneralPrefs = GeneralPrefs(defaults: isolatedDefaults)
+        let customHotkeys = HotkeyRegistry(defaults: isolatedDefaults)
+        customBoardPrefs.strokeWidth = 14.0
+
+        let globalBefore = BoardPrefs.shared.strokeWidth
+        let controller = ChalkBoardController(
+            boardPrefs: customBoardPrefs,
+            generalPrefs: customGeneralPrefs,
+            hotkeyRegistry: customHotkeys
+        )
+        controller.loadView()
+        controller.viewDidLoad()
+
+        controller.performAction(.increaseStroke)
+        #expect(customBoardPrefs.strokeWidth == 16.0)
+        #expect(BoardPrefs.shared.strokeWidth == globalBefore)
+    }
 }
