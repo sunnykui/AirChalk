@@ -45,17 +45,21 @@ public final class ChalkBoardController: NSViewController {
     private var paletteObserver: NSObjectProtocol?
 
     public init(
-        boardPrefs: BoardPrefs = .shared,
-        generalPrefs: GeneralPrefs = .shared,
-        hotkeyRegistry: HotkeyRegistry = .shared,
-        store: CanvasStore = CanvasStore()
+        boardPrefs: BoardPrefs? = nil,
+        generalPrefs: GeneralPrefs? = nil,
+        hotkeyRegistry: HotkeyRegistry? = nil,
+        store: CanvasStore? = nil
     ) {
-        self.boardPrefs = boardPrefs
-        self.generalPrefs = generalPrefs
-        self.hotkeyRegistry = hotkeyRegistry
-        self.store = store
-        self.selection = CanvasSelectionController(store: store)
-        self.activeColor = boardPrefs.swatchColor(at: 0)
+        let resolvedBoard = boardPrefs ?? .shared
+        let resolvedGeneral = generalPrefs ?? .shared
+        let resolvedHotkeys = hotkeyRegistry ?? .shared
+        let resolvedStore = store ?? CanvasStore()
+        self.boardPrefs = resolvedBoard
+        self.generalPrefs = resolvedGeneral
+        self.hotkeyRegistry = resolvedHotkeys
+        self.store = resolvedStore
+        self.selection = CanvasSelectionController(store: resolvedStore)
+        self.activeColor = resolvedBoard.swatchColor(at: 0)
         super.init(nibName: nil, bundle: nil)
     }
 
