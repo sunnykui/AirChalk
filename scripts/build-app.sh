@@ -6,11 +6,16 @@ CONFIG="${1:-debug}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 APP_DIR="$ROOT/build/AirChalk.app"
 ICON_PATH="$ROOT/Resources/AppIcon.icns"
+SHUTTER_PATH="$ROOT/Resources/shutter.wav"
 
 cd "$ROOT"
 
 if [[ ! -f "$ICON_PATH" ]]; then
   swift "$ROOT/scripts/generate-icon.swift" "$ICON_PATH"
+fi
+
+if [[ ! -f "$SHUTTER_PATH" ]]; then
+  swift "$ROOT/scripts/generate-shutter.swift" "$SHUTTER_PATH"
 fi
 
 swift build -c "$CONFIG"
@@ -21,9 +26,14 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/AirChalk"
 cp "$ROOT/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ICON_PATH" "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp "$SHUTTER_PATH" "$APP_DIR/Contents/Resources/shutter.wav"
 printf "APPL????" > "$APP_DIR/Contents/PkgInfo"
 
 plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --sign "-" "$APP_DIR"
+else
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
+fi
 codesign --verify --deep --strict "$APP_DIR"
 echo "Built & verified: $APP_DIR ($CONFIG)"

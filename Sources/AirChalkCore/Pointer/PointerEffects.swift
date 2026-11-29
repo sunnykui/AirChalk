@@ -482,10 +482,17 @@ public final class LoupeCaptureStream: NSObject, ObservableObject {
         return config
     }
 
-    nonisolated private func decodeSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CGImage? {
+    nonisolated public func decodeSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CGImage? {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         return ciContext.createCGImage(ciImage, from: ciImage.extent)
+    }
+
+    @discardableResult
+    public func ingestSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard let cgImage = decodeSampleBuffer(sampleBuffer) else { return false }
+        self.frameImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        return true
     }
 }
 

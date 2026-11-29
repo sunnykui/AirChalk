@@ -14,7 +14,8 @@ public final class ChalkNoteEditor: NSTextView {
     public var isEditingLocked: Bool = false
     public var registeredInUndo: Bool = false
 
-    private var dragOrigin: CGPoint?
+    private var anchorTopY: CGFloat = 0
+    private var isResizingInternally = false
 
     public static var placeholderText: String { L10n.text("note.placeholder") }
 
@@ -31,8 +32,11 @@ public final class ChalkNoteEditor: NSTextView {
         storage.addLayoutManager(layoutManager)
         layoutManager.addTextContainer(container)
 
-        let initialRect = NSRect(x: origin.x, y: origin.y - fontSize * 1.4, width: max(180, min(maxWidth, 360)), height: fontSize * 1.6)
+        let initialHeight = fontSize * 1.6
+        let topY = origin.y + initialHeight * 0.5
+        let initialRect = NSRect(x: origin.x, y: topY - initialHeight, width: max(180, min(maxWidth, 360)), height: initialHeight)
         self.init(frame: initialRect, textContainer: container)
+        self.anchorTopY = topY
         self.noteFontSize = fontSize
         self.noteColor = color
         self.useRandomGradientText = randomColor
@@ -48,8 +52,8 @@ public final class ChalkNoteEditor: NSTextView {
         wantsLayer = true
         isRichText = false
         allowsUndo = true
-        isVerticallyResizable = true
-        isHorizontallyResizable = true
+        isVerticallyResizable = false
+        isHorizontallyResizable = false
         autoresizingMask = []
         textContainerInset = NSSize(width: 8, height: 6)
         insertionPointColor = .white
@@ -100,13 +104,24 @@ public final class ChalkNoteEditor: NSTextView {
         needsDisplay = true
     }
 
+    public override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        if !isResizingInternally {
+            anchorTopY = newOrigin.y + frame.height
+        }
+    }
+
     public func resizeToFitContent() {
         guard let layoutManager, let textContainer else { return }
         layoutManager.ensureLayout(for: textContainer)
         let used = layoutManager.usedRect(for: textContainer)
         let targetWidth = max(140, ceil(used.width) + textContainerInset.width * 2 + 16)
         let targetHeight = max(noteFontSize * 1.5, ceil(used.height) + textContainerInset.height * 2 + 8)
+        let topY = anchorTopY > 0 ? anchorTopY : (frame.origin.y + frame.height)
+        isResizingInternally = true
         setFrameSize(NSSize(width: targetWidth, height: targetHeight))
+        super.setFrameOrigin(NSPoint(x: frame.origin.x, y: topY - targetHeight))
+        isResizingInternally = false
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -125,32 +140,53 @@ public final class ChalkNoteEditor: NSTextView {
         resizeToFitContent()
     }
 
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "a": selectAll(nil); return true
+            case "c": copy(nil); return true
+            case "v": paste(nil); return true
+            case "x": cut(nil); return true
+            case "z": undoManager?.undo(); return true
+            default: break
+            }
+        } else if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+            undoManager?.redo()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     public override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 && !event.modifierFlags.contains(.command) {
+        if event.modifierFlags.contains(.command) {
+            nextResponder?.mouseDown(with: event)
+            return
+        }
+        if event.clickCount >= 2 {
             isEditingLocked = false
             onRequestReedit?(self)
             super.mouseDown(with: event)
             return
         }
-        if event.modifierFlags.contains(.command) || isEditingLocked {
-            dragOrigin = event.locationInWindow
+        if isEditingLocked {
+            window?.makeFirstResponder(nil)
             return
         }
         super.mouseDown(with: event)
     }
 
     public override func mouseDragged(with event: NSEvent) {
-        if dragOrigin != nil {
-            onDragMoved?(event, self)
+        if event.modifierFlags.contains(.command) || isEditingLocked {
+            nextResponder?.mouseDragged(with: event)
             return
         }
         super.mouseDragged(with: event)
     }
 
     public override func mouseUp(with event: NSEvent) {
-        if dragOrigin != nil {
-            dragOrigin = nil
-            onDragEnded?(event, self)
+        if event.modifierFlags.contains(.command) || isEditingLocked {
+            nextResponder?.mouseUp(with: event)
             return
         }
         super.mouseUp(with: event)

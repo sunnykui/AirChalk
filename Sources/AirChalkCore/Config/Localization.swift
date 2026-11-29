@@ -106,6 +106,7 @@ public enum L10n {
         "menu.shortcuts": "Drawing Shortcuts…",
         "menu.settings": "Settings…",
         "menu.tour": "Welcome Tour…",
+        "menu.check_updates": "Check for Updates…",
         "menu.quit": "Quit AirChalk",
 
         // Tabs & Windows
@@ -178,6 +179,7 @@ public enum L10n {
         "set.passthrough_hint": "Hold the trigger key to temporarily toggle between drawing and clicking through.",
         "set.save_folder": "Save Folder",
         "set.choose_folder": "Choose…",
+        "set.capture_sound": "Play camera shutter sound on capture",
         "set.reset_all": "Reset All Settings…",
         "set.reset_confirm": "Reset All Settings?",
         "set.reset_msg": "All preferences and shortcuts will return to their defaults.",
@@ -233,8 +235,18 @@ public enum L10n {
         "shortcuts.reset_all": "Reset All to Default",
         "shortcuts.conflict_prefix": "Shortcut already used by ",
 
-        // About
-        "about.subtitle": "Version 1.0.0 — Open-source macOS screen annotation & pointer toolkit.",
+        // About & Updates
+        "about.version_fmt": "Version %@ (Build %@)",
+        "about.subtitle": "Open-source native macOS screen annotation & cursor effects toolkit.",
+        "about.github": "GitHub Repository",
+        "update.uptodate_title": "You're Up to Date",
+        "update.uptodate_msg": "AirChalk %@ is currently the newest version available.",
+        "update.available_title": "AirChalk %@ Available",
+        "update.available_msg": "You have version %@. Would you like to download AirChalk %@ from GitHub Releases?",
+        "update.download": "Download Release",
+        "update.failed_title": "Update Check Failed",
+        "update.error": "Unable to parse release metadata.",
+        "update.ok": "OK",
 
         // Global Actions
         "act.g.toggleBoard": "Start / Stop Screen Drawing",
@@ -320,6 +332,7 @@ public enum L10n {
         "menu.shortcuts": "标注快捷键速查…",
         "menu.settings": "偏好设置…",
         "menu.tour": "欢迎导览…",
+        "menu.check_updates": "检查更新…",
         "menu.quit": "退出 AirChalk",
 
         // Tabs & Windows
@@ -392,6 +405,7 @@ public enum L10n {
         "set.passthrough_hint": "按住触发键即可在“屏幕绘图”与“穿透点击底层应用”之间临时切换。",
         "set.save_folder": "截图保存目录",
         "set.choose_folder": "选择目录…",
+        "set.capture_sound": "截图时播放相机快门音效",
         "set.reset_all": "重置全部设置…",
         "set.reset_confirm": "确认重置全部设置？",
         "set.reset_msg": "所有偏好设置与自定义快捷键将恢复为出厂默认值。",
@@ -447,8 +461,18 @@ public enum L10n {
         "shortcuts.reset_all": "恢复默认快捷键",
         "shortcuts.conflict_prefix": "该快捷键已被占用：",
 
-        // About
-        "about.subtitle": "版本 1.0.0 — 开源原生 macOS 屏幕批注与光标特效工具箱。",
+        // About & Updates
+        "about.version_fmt": "版本 %@（构建 %@）",
+        "about.subtitle": "开源原生 macOS 屏幕批注与光标特效工具箱。",
+        "about.github": "GitHub 开源仓库",
+        "update.uptodate_title": "已是最新版本",
+        "update.uptodate_msg": "当前安装的 AirChalk %@ 已是最新版本。",
+        "update.available_title": "发现新版本 AirChalk %@",
+        "update.available_msg": "当前版本为 %@，是否前往 GitHub Releases 下载最新版的 AirChalk %@？",
+        "update.download": "前往下载",
+        "update.failed_title": "检查更新失败",
+        "update.error": "无法解析版本发布信息。",
+        "update.ok": "好",
 
         // Global Actions
         "act.g.toggleBoard": "开始 / 停止屏幕标注",

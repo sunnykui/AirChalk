@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+public struct DisplayDescriptor: Equatable, Sendable {
+    public let id: CGDirectDisplayID
+    public let frame: NSRect
+    public let isPointerScreen: Bool
+
+    public init(id: CGDirectDisplayID, frame: NSRect, isPointerScreen: Bool) {
+        self.id = id
+        self.frame = frame
+        self.isPointerScreen = isPointerScreen
+    }
+}
+
 @MainActor
 public final class StageCoordinator {
     public static let shared = StageCoordinator()
@@ -109,10 +121,28 @@ public final class StageCoordinator {
     private func reconcileBoardScreens(showControls: Bool, prepareNewSession: Bool) {
         let screens = NSScreen.screens
         let pointerScreen = NSScreen.screenContainingPointer ?? NSScreen.main ?? screens.first
+        let descriptors: [DisplayDescriptor] = screens.enumerated().map { index, screen in
+            DisplayDescriptor(
+                id: Self.displayID(for: screen, fallbackIndex: index),
+                frame: screen.frame,
+                isPointerScreen: screen == pointerScreen
+            )
+        }
+        reconcileDisplays(descriptors, showControls: showControls, prepareNewSession: prepareNewSession, activateApp: true)
+    }
+
+    public func reconcileDisplays(
+        _ displays: [DisplayDescriptor],
+        showControls: Bool,
+        prepareNewSession: Bool,
+        activateApp: Bool = false
+    ) {
+        isBoardActive = true
+        controlsVisible = showControls
         var activeIDs = Set<CGDirectDisplayID>()
         var keyPanel: ChalkBoardPanel?
 
-        if screens.isEmpty {
+        if displays.isEmpty {
             let fallbackID: CGDirectDisplayID = 0
             activeIDs.insert(fallbackID)
             let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -127,14 +157,12 @@ public final class StageCoordinator {
             slot.panel.orderFrontRegardless()
             keyPanel = slot.panel
         } else {
-            for (index, screen) in screens.enumerated() {
-                let id = Self.displayID(for: screen, fallbackIndex: index)
-                activeIDs.insert(id)
-                let frame = screen.frame
-                let slot = obtainSlot(for: id, frame: frame)
-                slot.panel.setFrame(frame, display: true)
-                slot.controller.view.frame = NSRect(origin: .zero, size: frame.size)
-                let isPrimaryDockScreen = (screen == pointerScreen) || screens.count <= 1
+            for desc in displays {
+                activeIDs.insert(desc.id)
+                let slot = obtainSlot(for: desc.id, frame: desc.frame)
+                slot.panel.setFrame(desc.frame, display: true)
+                slot.controller.view.frame = NSRect(origin: .zero, size: desc.frame.size)
+                let isPrimaryDockScreen = desc.isPointerScreen || displays.count <= 1
                 let showDockHere = showControls && isPrimaryDockScreen
                 if prepareNewSession {
                     slot.controller.prepareSession(showControls: showDockHere)
@@ -142,7 +170,7 @@ public final class StageCoordinator {
                     slot.controller.setControlsVisible(showDockHere)
                 }
                 slot.panel.orderFrontRegardless()
-                if screen == pointerScreen {
+                if desc.isPointerScreen {
                     keyPanel = slot.panel
                 }
             }
@@ -154,10 +182,18 @@ public final class StageCoordinator {
             boardSlots.removeValue(forKey: id)
         }
 
-        if !GeneralPrefs.shared.passthroughFirst {
+        if activateApp && !GeneralPrefs.shared.passthroughFirst {
             NSApp.activate(ignoringOtherApps: true)
             keyPanel?.makeKeyAndOrderFront(nil)
         }
+    }
+
+    public func boardSlotDisplayIDs() -> Set<CGDirectDisplayID> {
+        Set(boardSlots.keys)
+    }
+
+    public func isPaletteVisible(on displayID: CGDirectDisplayID) -> Bool {
+        boardSlots[displayID]?.controller.isPaletteDockVisible ?? false
     }
 
     private func obtainSlot(for id: CGDirectDisplayID, frame: NSRect) -> ScreenBoardSlot {

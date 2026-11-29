@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in AirChalk
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Press ⌃⌥A to start drawing
+        2. Switch to Stamp tool (N)
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: AirChalk version, macOS version, and Apple Silicon / Intel architecture.
+      placeholder: "AirChalk 1.0.0, macOS 15.1 (arm64)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots (Optional)
+      description: Output from `log show --predicate 'subsystem == "com.airchalk.app"' --last 5m` or relevant screenshots.

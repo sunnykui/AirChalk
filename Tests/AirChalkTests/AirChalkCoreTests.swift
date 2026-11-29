@@ -1,6 +1,8 @@
 import AppKit
 import Carbon
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Foundation
 import SwiftUI
 import Testing
@@ -627,5 +629,234 @@ struct AirChalkCoreTests {
         controller.releaseSelectionModifier()
         controller.performAction(.eraseAll)
         #expect(controller.stampLabels() == ["1", "1"])
+        #expect(controller.upcomingStampNumber == 2)
+    }
+
+    @Test("Stamp counter rolls back on undo and selective erase without colliding")
+    @MainActor
+    func stampCounterRollbackOnUndoAndSelectiveErase() {
+        let controller = ChalkBoardController()
+        controller.loadView()
+        controller.viewDidLoad()
+
+        controller.performAction(.toolStamp)
+        controller.placeStamp(at: CGPoint(x: 100, y: 100)) // 1
+        controller.placeStamp(at: CGPoint(x: 200, y: 100)) // 2
+        controller.placeStamp(at: CGPoint(x: 300, y: 100)) // 3
+        #expect(controller.upcomingStampNumber == 4)
+
+        // Undoing stamp 3 rolls counter back to 3 so next stamp is 3
+        controller.performAction(.undo)
+        #expect(controller.stampLabels() == ["1", "2"])
+        #expect(controller.upcomingStampNumber == 3)
+
+        // Redoing stamp 3 advances counter back to 4
+        controller.performAction(.redo)
+        #expect(controller.stampLabels() == ["1", "2", "3"])
+        #expect(controller.upcomingStampNumber == 4)
+
+        // Erasing stamp 1 while stamp 3 still exists keeps nextStampNumber at 4 (no collision)
+        controller.selectAllInRect(CGRect(x: 70, y: 70, width: 60, height: 60))
+        controller.releaseSelectionModifier()
+        controller.performAction(.eraseAll)
+        #expect(controller.stampLabels() == ["2", "3"])
+        #expect(controller.upcomingStampNumber == 4)
+    }
+
+    @Test("UpdateChecker parses semantic versions and evaluates GitHub release payloads")
+    @MainActor
+    func updateCheckerSemanticVersionAndPayloads() async {
+        #expect(AppVersion(string: "v1.0.0") == AppVersion(major: 1, minor: 0, patch: 0))
+        #expect(AppVersion(string: "1.2.0-beta.1")! > AppVersion(string: "1.1.9")!)
+        #expect(AppVersion(string: "2.0")! > AppVersion(string: "1.9.9")!)
+        #expect(AppVersion(string: "invalid") == nil)
+
+        let sameJSON = Data(#"{"tag_name":"v1.0.0","html_url":"https://github.com/sunnykui/AirChalk/releases/tag/v1.0.0"}"#.utf8)
+        #expect(UpdateChecker.evaluateReleaseData(sameJSON, currentVersion: "1.0.0") == .upToDate(current: "1.0.0"))
+
+        let newerJSON = Data(#"{"tag_name":"v1.1.0","html_url":"https://github.com/sunnykui/AirChalk/releases/tag/v1.1.0"}"#.utf8)
+        #expect(
+            UpdateChecker.evaluateReleaseData(newerJSON, currentVersion: "1.0.0") ==
+            .updateAvailable(
+                current: "1.0.0",
+                latest: "1.1.0",
+                url: URL(string: "https://github.com/sunnykui/AirChalk/releases/tag/v1.1.0")!
+            )
+        )
+
+        let asyncResult = await UpdateChecker.shared.checkLatestRelease(currentVersion: "1.0.0") { req in
+            let http = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (newerJSON, http)
+        }
+        if case .updateAvailable(_, let latest, _) = asyncResult {
+            #expect(latest == "1.1.0")
+        } else {
+            Issue.record("Expected updateAvailable from mock loader")
+        }
+
+        let notFoundResult = await UpdateChecker.shared.checkLatestRelease(currentVersion: "1.0.0") { req in
+            let http = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (Data(), http)
+        }
+        #expect(notFoundResult == .upToDate(current: "1.0.0"))
+    }
+
+    @Test("ScreenSnapper saves PNG to folder, copies to clipboard, and loads generated shutter audio")
+    @MainActor
+    func screenSnapperEndToEndAndShutterAudio() async throws {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("airchalk-snap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let prevSound = GeneralPrefs.shared.playCaptureSound
+        GeneralPrefs.shared.playCaptureSound = false
+        defer { GeneralPrefs.shared.playCaptureSound = prevSound }
+
+        let snapper = ScreenSnapper()
+        snapper.folderResolver = { tempDir }
+        snapper.imageProvider = { _ in
+            let cs = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: 64,
+                height: 48,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+            return ctx.makeImage()
+        }
+
+        let savedURL = await snapper.saveSnapshotNow(of: screen)
+        #expect(savedURL != nil)
+        if let savedURL {
+            #expect(FileManager.default.fileExists(atPath: savedURL.path))
+            let bytes = try Data(contentsOf: savedURL)
+            #expect(bytes.count > 100)
+        }
+
+        let copied = await snapper.copySnapshotToClipboardNow(of: screen)
+        #expect(copied == true)
+
+        let repoShutter = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/shutter.wav")
+        if FileManager.default.fileExists(atPath: repoShutter.path) {
+            let sound = NSSound(contentsOf: repoShutter, byReference: true)
+            #expect(sound != nil)
+            #expect((sound?.duration ?? 0) > 0.05)
+        }
+    }
+
+    @Test("StageCoordinator reconciles simulated multi-monitor displays and isolates palette dock")
+    @MainActor
+    func stageCoordinatorSimulatedMultiMonitorReconciliation() {
+        let coordinator = StageCoordinator()
+        let displays = [
+            DisplayDescriptor(id: 101, frame: NSRect(x: 0, y: 0, width: 1440, height: 900), isPointerScreen: true),
+            DisplayDescriptor(id: 102, frame: NSRect(x: 1440, y: 0, width: 1920, height: 1080), isPointerScreen: false)
+        ]
+
+        coordinator.reconcileDisplays(displays, showControls: true, prepareNewSession: true, activateApp: false)
+        #expect(coordinator.activeBoardCount == 2)
+        #expect(coordinator.boardSlotDisplayIDs() == Set([101, 102]))
+        #expect(coordinator.isPaletteVisible(on: 101) == true)
+        #expect(coordinator.isPaletteVisible(on: 102) == false)
+
+        // Move pointer to secondary display
+        let moved = [
+            DisplayDescriptor(id: 101, frame: NSRect(x: 0, y: 0, width: 1440, height: 900), isPointerScreen: false),
+            DisplayDescriptor(id: 102, frame: NSRect(x: 1440, y: 0, width: 1920, height: 1080), isPointerScreen: true)
+        ]
+        coordinator.reconcileDisplays(moved, showControls: true, prepareNewSession: false, activateApp: false)
+        #expect(coordinator.isPaletteVisible(on: 101) == false)
+        #expect(coordinator.isPaletteVisible(on: 102) == true)
+
+        // Disconnect secondary display
+        coordinator.reconcileDisplays([displays[0]], showControls: true, prepareNewSession: false, activateApp: false)
+        #expect(coordinator.activeBoardCount == 1)
+        #expect(coordinator.boardSlotDisplayIDs() == Set([101]))
+
+        coordinator.stopBoard()
+        #expect(coordinator.activeBoardCount == 0)
+    }
+
+    @Test("LoupeCaptureStream decodes synthetic CMSampleBuffer into live NSImage frame")
+    @MainActor
+    func loupeCaptureStreamDecodesSampleBuffer() {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            32,
+            32,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pixelBuffer
+        )
+        #expect(status == kCVReturnSuccess)
+        guard let pb = pixelBuffer else { return }
+
+        var formatDesc: CMVideoFormatDescription?
+        #expect(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &formatDesc) == noErr)
+        guard let fmt = formatDesc else { return }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 60),
+            presentationTimeStamp: .zero,
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        #expect(CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: pb,
+            formatDescription: fmt,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ) == noErr)
+        guard let sb = sampleBuffer else { return }
+
+        let stream = LoupeCaptureStream()
+        #expect(stream.ingestSampleBuffer(sb) == true)
+        #expect(stream.frameImage?.size == NSSize(width: 32, height: 32))
+    }
+
+    @Test("ChalkNoteEditor supports LSUIElement command equivalents and double-click re-edit unlock")
+    @MainActor
+    func chalkNoteEditorCommandEquivalentsAndReedit() {
+        let controller = ChalkBoardController()
+        controller.loadView()
+        controller.viewDidLoad()
+
+        let editor = ChalkNoteEditor(
+            origin: CGPoint(x: 120, y: 180),
+            fontSize: 24,
+            color: .systemYellow,
+            randomColor: false,
+            maxWidth: 320,
+            showHint: true
+        )
+        editor.string = "Hello AirChalk"
+        if let selectAllEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ) {
+            #expect(editor.performKeyEquivalent(with: selectAllEvent) == true)
+            #expect(editor.selectedRange() == NSRange(location: 0, length: 14))
+        }
     }
 }

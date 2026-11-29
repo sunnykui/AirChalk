@@ -18,9 +18,34 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in self?.applyAppChrome() }
         }
 
+        applyMainMenu()
         applyAppChrome()
         coordinator.startServices()
         Log.app.info("AirChalk launched.")
+    }
+
+    private func applyMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "AirChalk")
+        let prefsItem = NSMenuItem(title: L10n.text("menu.settings"), action: #selector(showSettings), keyEquivalent: ",")
+        prefsItem.target = self
+        appMenu.addItem(prefsItem)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: L10n.text("menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     public func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
@@ -117,6 +142,10 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
         tourItem.target = self
         menu.addItem(tourItem)
 
+        let updateItem = NSMenuItem(title: L10n.text("menu.check_updates"), action: #selector(checkUpdates), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         if includeQuit {
             menu.addItem(.separator())
             let quitItem = NSMenuItem(title: L10n.text("menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
@@ -145,6 +174,7 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showCheatsheet() { coordinator.toggleCheatsheet() }
     @objc private func showSettings() { coordinator.showPreferences() }
     @objc private func showTour() { coordinator.showOnboarding() }
+    @objc private func checkUpdates() { UpdateChecker.shared.checkInteractively() }
     @objc private func quitApp() { NSApp.terminate(nil) }
 }
 

@@ -300,6 +300,7 @@ public final class ChalkBoardController: NSViewController {
         if isNoteFieldFocused() {
             if event.keyCode == 53 { // Escape
                 finishActiveNoteEditing()
+                selectTool(previousDrawingTool)
                 return true
             }
             return false
@@ -357,6 +358,8 @@ public final class ChalkBoardController: NSViewController {
     public var isGradientEnabled: Bool { gradientEnabled }
     public var isTouchDrawEnabled: Bool { touchDrawEnabled }
     public var upcomingStampNumber: Int { nextStampNumber }
+    public var isPaletteDockVisible: Bool { !paletteDock.isHidden }
+    public var noteTexts: [String] { noteEditors.map(\.string) }
 
     public func performAction(_ action: BoardAction) {
         perform(action)
@@ -715,6 +718,8 @@ public final class ChalkBoardController: NSViewController {
             if let prev = self?.previousDrawingTool { self?.selectTool(prev) }
         }
         editor.onRequestReedit = { [weak self] targetEditor in
+            self?.finishActiveNoteEditing()
+            targetEditor.isEditingLocked = false
             self?.view.window?.makeFirstResponder(targetEditor)
         }
         view.addSubview(editor, positioned: .below, relativeTo: paletteDock)
@@ -725,11 +730,15 @@ public final class ChalkBoardController: NSViewController {
         }
     }
 
-    private func finishActiveNoteEditing() {
+    public func finishActiveNoteEditing() {
         let activeEditor = view.window?.firstResponder as? ChalkNoteEditor
         view.window?.makeFirstResponder(nil)
         for editor in noteEditors where editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             removeNoteEditor(editor)
+        }
+        for editor in noteEditors {
+            editor.setSelectedRange(NSRange(location: editor.string.count, length: 0))
+            editor.isEditingLocked = true
         }
         if let committed = activeEditor,
            !committed.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -1054,10 +1063,16 @@ public final class ChalkBoardController: NSViewController {
                         showHint: false
                     )
                     editor.string = text
+                    editor.isEditingLocked = true
                     editor.resizeToFitContent()
                     editor.onRequestExit = { [weak self] in
                         self?.finishActiveNoteEditing()
                         if let prev = self?.previousDrawingTool { self?.selectTool(prev) }
+                    }
+                    editor.onRequestReedit = { [weak self] targetEditor in
+                        self?.finishActiveNoteEditing()
+                        targetEditor.isEditingLocked = false
+                        self?.view.window?.makeFirstResponder(targetEditor)
                     }
                     view.addSubview(editor, positioned: .below, relativeTo: paletteDock)
                     noteEditors.append(editor)
@@ -1119,6 +1134,7 @@ public final class ChalkBoardController: NSViewController {
                         target.view.addSubview(note, positioned: .below, relativeTo: target.paletteDock)
                         target.noteEditors.append(note)
                     }
+                    target.recalculateNextStampNumber()
                 }
             }
             return
@@ -1143,11 +1159,17 @@ public final class ChalkBoardController: NSViewController {
         canvasUndo.removeAllActions()
     }
 
+    private func recalculateNextStampNumber() {
+        let maxExisting = stampLabels().compactMap { Int($0) }.max() ?? 0
+        nextStampNumber = maxExisting + 1
+    }
+
     private func removeStrokeLayer(_ shape: CAShapeLayer) {
         let grad = gradientMaskPairs.removeValue(forKey: shape)
         grad?.removeFromSuperlayer()
         shape.removeFromSuperlayer()
         strokeLayers.removeAll { $0 === shape }
+        recalculateNextStampNumber()
     }
 
     private func removeNoteEditor(_ editor: ChalkNoteEditor) {
@@ -1167,6 +1189,7 @@ public final class ChalkBoardController: NSViewController {
                 } else {
                     redoTarget.strokeHost.layer?.addSublayer(shape)
                 }
+                redoTarget.recalculateNextStampNumber()
                 redoTarget.registerAddStrokeUndo(shape: shape, gradient: gradient)
             }
         }

@@ -166,6 +166,7 @@ public final class GeneralPrefs: ObservableObject {
         self.mutePassthroughBanner = defaults.bool(forKey: Key.mutePassthroughBanner)
         self.snapshotFolderBookmark = defaults.data(forKey: Key.snapshotFolderBookmark)
         self.snapshotFolderDisplayPath = defaults.string(forKey: Key.snapshotFolderDisplayPath)
+        self.playCaptureSound = defaults.object(forKey: Key.playCaptureSound) as? Bool ?? true
         let savedLang = LanguagePreference(rawValue: defaults.string(forKey: Key.languagePreference) ?? "system") ?? .system
         self.languagePreference = savedLang
         if defaults === UserDefaults.standard {
@@ -183,6 +184,7 @@ public final class GeneralPrefs: ObservableObject {
         static let mutePassthroughBanner = "airchalk.v1.general.mutePassthroughBanner"
         static let snapshotFolderBookmark = "airchalk.v1.capture.folderBookmark"
         static let snapshotFolderDisplayPath = "airchalk.v1.capture.folderPath"
+        static let playCaptureSound = "airchalk.v1.capture.playSound"
         static let languagePreference = "airchalk.v1.general.language"
     }
 
@@ -230,6 +232,10 @@ public final class GeneralPrefs: ObservableObject {
         didSet { defaults.set(snapshotFolderDisplayPath, forKey: Key.snapshotFolderDisplayPath) }
     }
 
+    @Published public var playCaptureSound: Bool {
+        didSet { defaults.set(playCaptureSound, forKey: Key.playCaptureSound) }
+    }
+
     @Published public var languagePreference: LanguagePreference {
         didSet {
             defaults.set(languagePreference.rawValue, forKey: Key.languagePreference)
@@ -265,6 +271,7 @@ public final class GeneralPrefs: ObservableObject {
         mutePassthroughBanner = false
         snapshotFolderBookmark = nil
         snapshotFolderDisplayPath = nil
+        playCaptureSound = true
     }
 }
 

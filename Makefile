@@ -25,7 +25,7 @@ smoke: app
 	./scripts/smoke-test.sh build/AirChalk.app
 
 audit:
-	@! grep -rniE "presentify|rampatra|softal" Sources Tests Info.plist Package.swift .github README.md
+	@! grep -rniE "presentify|rampatra|softal" Sources Tests Info.plist Package.swift .github README.md README_zh.md CONTRIBUTING.md CHANGELOG.md SECURITY.md
 	@echo "Naming hygiene audit passed."
 
 clean:

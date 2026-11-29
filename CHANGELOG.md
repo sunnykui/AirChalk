@@ -1,13 +1,14 @@
 # Changelog
 
-## [1.0.0] - 2026-11-28
+## [1.0.0] - 2026-11-29
 
 ### Added
-- Fullscreen non-activating screen annotation overlay (`ChalkBoardPanel`, `ChalkBoardController`) with uniform cubic B-spline stroke smoothing (`StrokeSmoother`).
-- Freehand, arrow, rounded rectangle, circle/ellipse, and inline text note tools (`ChalkNoteEditor`).
-- Floating draggable palette dock, cursor tool badge, whiteboard mode, highlighter, gradient ink, touch draw, auto-fade, selection/drag/copy/paste, undo/redo, and interactive passthrough mode.
-- Cursor Highlight (Halo), Spotlight (Beam), and ScreenCaptureKit Zoom (Loupe) pointer effects.
-- Annotated screen snapshot saving (security-scoped bookmarks) and clipboard copy (`ScreenSnapper`).
-- Dual-layer global Carbon and overlay-local shortcut registry with conflict detection (`HotkeyRegistry`).
-- 5-tab SwiftUI Settings window, Welcome Onboarding sheet, menu bar & Dock menu integration.
-- Programmatic `AppIcon.icns` generator, automated smoke test, DMG/ZIP release packager, `Makefile`, and GitHub Actions CI/CD workflows.
+- Fullscreen non-activating screen annotation overlay (`ChalkBoardPanel`, `ChalkBoardController`) with uniform cubic B-spline stroke smoothing (`StrokeSmoother`) and multi-monitor stage coordination (`StageCoordinator`).
+- 6 annotation tools: Freehand, Arrow, Rounded Rectangle, Circle/Ellipse, Numbered Callout Stamps (`①②③` with undo/erase counter rollback), and Inline Text Notes (`ChalkNoteEditor` with dark pill backdrop, font family picker, scroll-wheel sizing, and double-click re-editing).
+- 4-mode canvas backdrop cycling (`W`): Transparent Overlay, Whiteboard, Blackboard, and Frosted Glass (`NSVisualEffectView`).
+- HUD glass floating palette dock, cursor tool badge, highlighter, gradient ink, touch draw (`D`), auto-fade, `⌘` marquee/click selection with drag/nudge/delete/copy-paste, atomic undo/redo, and `Fn` / `Caps Lock` interactive passthrough.
+- Cursor Highlight (Halo with live preview card in Settings), Spotlight (Beam), and `ScreenCaptureKit` Zoom (Loupe, windowed & full-screen) pointer effects.
+- Annotated PNG screenshot saving (security-scoped bookmarks) and clipboard copy (`ScreenSnapper`) with synthesized mechanical camera shutter audio (`shutter.wav`) and sound toggle.
+- Dual-layer global Carbon and overlay-local shortcut registry with bidirectional conflict detection (`HotkeyRegistry`).
+- Complete English (`en`) and Simplified Chinese (`zh-Hans`) localization with instant runtime language switcher.
+- Built-in GitHub Releases version checker (`UpdateChecker`), programmatic `AppIcon.icns` & `shutter.wav` generators, automated smoke test, DMG/ZIP release packager, and GitHub Actions CI + Release workflows (with optional Apple Developer ID signing & notarization).

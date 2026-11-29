@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for AirChalk
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / Problem
+      description: What workflow or presentation scenario would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision the feature or shortcut working.
+    validations:
+      required: true

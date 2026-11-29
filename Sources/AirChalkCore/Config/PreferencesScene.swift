@@ -70,6 +70,7 @@ private struct GeneralTab: View {
                         chooseSnapshotFolder()
                     }
                 }
+                Toggle(L10n.text("set.capture_sound"), isOn: $general.playCaptureSound)
             }
 
             Section(L10n.text("sec.reset")) {
@@ -371,19 +372,72 @@ private struct HotkeysTab: View {
 }
 
 private struct AboutTab: View {
+    @State private var isChecking = false
+    @State private var statusMessage: String?
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             Image(systemName: "scribble.variable")
                 .font(.system(size: 52))
                 .foregroundColor(.accentColor)
             Text("AirChalk")
                 .font(.title.bold())
+            Text(String(format: L10n.text("about.version_fmt"), UpdateChecker.currentVersionString, UpdateChecker.currentBuildString))
+                .font(.subheadline.monospacedDigit())
+                .foregroundColor(.secondary)
             Text(L10n.text("about.subtitle"))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            HStack(spacing: 12) {
+                Button {
+                    checkForUpdates()
+                } label: {
+                    if isChecking {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(L10n.text("menu.check_updates"), systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                .disabled(isChecking)
+
+                Button {
+                    NSWorkspace.shared.open(UpdateChecker.repositoryURL)
+                } label: {
+                    Label(L10n.text("about.github"), systemImage: "link")
+                }
+            }
+            .padding(.top, 6)
+
+            if let msg = statusMessage {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.top, 2)
+            }
+
             Spacer()
         }
-        .padding(.top, 32)
+        .padding(.top, 28)
+    }
+
+    private func checkForUpdates() {
+        isChecking = true
+        statusMessage = nil
+        Task {
+            let result = await UpdateChecker.shared.checkLatestRelease()
+            isChecking = false
+            switch result {
+            case .upToDate(let current):
+                statusMessage = String(format: L10n.text("update.uptodate_msg"), current)
+            case .updateAvailable(_, let latest, let url):
+                statusMessage = String(format: L10n.text("update.available_title"), latest)
+                NSWorkspace.shared.open(url)
+            case .failed(let err):
+                statusMessage = "\(L10n.text("update.failed_title")): \(err)"
+            }
+        }
     }
 }
 

@@ -10,43 +10,73 @@ public final class ScreenSnapper {
     private let prefs = GeneralPrefs.shared
     private var requestedNotifications = false
 
+    public var imageProvider: ((NSScreen) async -> CGImage?)?
+    public var folderResolver: (() -> URL?)?
+
     public init() {}
 
     public func saveSnapshot(of screen: NSScreen) {
         Task {
-            guard let image = await captureDisplayImage(screen: screen) else {
-                postNotification(body: L10n.text("snap.no_permission"))
-                return
-            }
-            guard let directory = resolveSaveDirectory() else { return }
+            _ = await saveSnapshotNow(of: screen)
+        }
+    }
 
-            let accessing = directory.startAccessingSecurityScopedResource()
-            defer { if accessing { directory.stopAccessingSecurityScopedResource() } }
+    @discardableResult
+    public func saveSnapshotNow(of screen: NSScreen) async -> URL? {
+        let image: CGImage?
+        if let provider = imageProvider {
+            image = await provider(screen)
+        } else {
+            image = await captureDisplayImage(screen: screen)
+        }
+        guard let image else {
+            postNotification(body: L10n.text("snap.no_permission"))
+            return nil
+        }
+        guard let directory = folderResolver?() ?? resolveSaveDirectory() else { return nil }
 
-            let filename = "AirChalk-\(Self.timestampString()).png"
-            let dest = directory.appendingPathComponent(filename)
-            if writePNG(image, to: dest) {
-                playShutterSound()
-                postNotification(body: String(format: L10n.text("snap.saved"), dest.lastPathComponent))
-            } else {
-                postNotification(body: L10n.text("snap.failed"))
-            }
+        let accessing = directory.startAccessingSecurityScopedResource()
+        defer { if accessing { directory.stopAccessingSecurityScopedResource() } }
+
+        let filename = "AirChalk-\(Self.timestampString()).png"
+        let dest = directory.appendingPathComponent(filename)
+        if writePNG(image, to: dest) {
+            playShutterSound()
+            postNotification(body: String(format: L10n.text("snap.saved"), dest.lastPathComponent))
+            return dest
+        } else {
+            postNotification(body: L10n.text("snap.failed"))
+            return nil
         }
     }
 
     public func copySnapshotToClipboard(of screen: NSScreen) {
         Task {
-            guard let image = await captureDisplayImage(screen: screen) else {
-                postNotification(body: L10n.text("snap.no_permission"))
-                return
-            }
-            let nsImage = NSImage(cgImage: image, size: screen.frame.size)
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.writeObjects([nsImage])
+            _ = await copySnapshotToClipboardNow(of: screen)
+        }
+    }
+
+    @discardableResult
+    public func copySnapshotToClipboardNow(of screen: NSScreen) async -> Bool {
+        let image: CGImage?
+        if let provider = imageProvider {
+            image = await provider(screen)
+        } else {
+            image = await captureDisplayImage(screen: screen)
+        }
+        guard let image else {
+            postNotification(body: L10n.text("snap.no_permission"))
+            return false
+        }
+        let nsImage = NSImage(cgImage: image, size: screen.frame.size)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let ok = pasteboard.writeObjects([nsImage])
+        if ok {
             playShutterSound()
             postNotification(body: L10n.text("snap.copied"))
         }
+        return ok
     }
 
     public func chooseSnapshotDirectory() -> URL? {
@@ -119,8 +149,18 @@ public final class ScreenSnapper {
         return CGImageDestinationFinalize(dest)
     }
 
-    private func playShutterSound() {
-        NSSound(named: "Tink")?.play()
+    public static func bundledShutterSoundURL(in bundle: Bundle = .main) -> URL? {
+        bundle.url(forResource: "shutter", withExtension: "wav")
+    }
+
+    public func playShutterSound() {
+        guard prefs.playCaptureSound else { return }
+        if let url = Self.bundledShutterSoundURL(),
+           let customSound = NSSound(contentsOf: url, byReference: true) {
+            customSound.play()
+            return
+        }
+        (NSSound(named: "Grab") ?? NSSound(named: "Tink"))?.play()
     }
 
     private func postNotification(body: String) {
