@@ -134,10 +134,12 @@ public final class StageCoordinator {
                 let slot = obtainSlot(for: id, frame: frame)
                 slot.panel.setFrame(frame, display: true)
                 slot.controller.view.frame = NSRect(origin: .zero, size: frame.size)
+                let isPrimaryDockScreen = (screen == pointerScreen) || screens.count <= 1
+                let showDockHere = showControls && isPrimaryDockScreen
                 if prepareNewSession {
-                    slot.controller.prepareSession(showControls: showControls)
+                    slot.controller.prepareSession(showControls: showDockHere)
                 } else {
-                    slot.controller.setControlsVisible(showControls)
+                    slot.controller.setControlsVisible(showDockHere)
                 }
                 slot.panel.orderFrontRegardless()
                 if screen == pointerScreen {

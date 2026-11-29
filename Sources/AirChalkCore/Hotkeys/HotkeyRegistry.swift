@@ -60,18 +60,7 @@ public enum GlobalAction: String, CaseIterable, Codable, Sendable {
     case toggleFullScreenZoom
 
     public var title: String {
-        switch self {
-        case .toggleBoard: return "Start / Stop Screen Drawing"
-        case .toggleBoardQuiet: return "Start Drawing (Hide Controls)"
-        case .toggleHalo: return "Toggle Cursor Highlight"
-        case .toggleBeam: return "Toggle Cursor Spotlight"
-        case .toggleLoupe: return "Toggle Cursor Zoom"
-        case .enlargePointerFX: return "Increase Cursor Effect Size"
-        case .shrinkPointerFX: return "Decrease Cursor Effect Size"
-        case .zoomIn: return "Increase Zoom Level"
-        case .zoomOut: return "Decrease Zoom Level"
-        case .toggleFullScreenZoom: return "Toggle Full Screen Zoom"
-        }
+        L10n.text("act.g.\(rawValue)")
     }
 
     public var defaultCombo: KeyCombo? {
@@ -95,6 +84,7 @@ public enum BoardAction: String, CaseIterable, Codable, Sendable {
     case toolArrow
     case toolRectangle
     case toolCircle
+    case toolStamp
     case toolNote
     case swatch1
     case swatch2
@@ -118,33 +108,7 @@ public enum BoardAction: String, CaseIterable, Codable, Sendable {
     case toggleCheatsheet
 
     public var title: String {
-        switch self {
-        case .toolFreehand: return "Freehand"
-        case .toolArrow: return "Arrow"
-        case .toolRectangle: return "Rectangle"
-        case .toolCircle: return "Circle"
-        case .toolNote: return "Text"
-        case .swatch1: return "Favorite Color 1"
-        case .swatch2: return "Favorite Color 2"
-        case .swatch3: return "Favorite Color 3"
-        case .swatch4: return "Favorite Color 4"
-        case .swatch5: return "Favorite Color 5"
-        case .toggleGradient: return "Random Gradient"
-        case .toggleHighlighter: return "Highlighter"
-        case .toggleWhiteboard: return "Whiteboard"
-        case .toggleTouchDraw: return "Touch Draw"
-        case .increaseStroke: return "Increase Line Weight"
-        case .decreaseStroke: return "Decrease Line Weight"
-        case .eraseAll: return "Erase All / Selection"
-        case .undo: return "Undo"
-        case .redo: return "Redo"
-        case .copySelection: return "Copy Selection"
-        case .pasteSelection: return "Paste Annotations"
-        case .saveSnapshot: return "Save Screenshot"
-        case .copySnapshot: return "Copy Screenshot"
-        case .toggleControls: return "Show / Hide Controls"
-        case .toggleCheatsheet: return "Show / Hide Shortcuts"
-        }
+        L10n.text("act.b.\(rawValue)")
     }
 
     public var defaultCombo: KeyCombo {
@@ -153,6 +117,7 @@ public enum BoardAction: String, CaseIterable, Codable, Sendable {
         case .toolArrow: return KeyCombo(keyCode: 0)     // A
         case .toolRectangle: return KeyCombo(keyCode: 15)// R
         case .toolCircle: return KeyCombo(keyCode: 8)    // C
+        case .toolStamp: return KeyCombo(keyCode: 45)    // N
         case .toolNote: return KeyCombo(keyCode: 17)     // T
         case .swatch1: return KeyCombo(keyCode: 18)      // 1
         case .swatch2: return KeyCombo(keyCode: 19)      // 2

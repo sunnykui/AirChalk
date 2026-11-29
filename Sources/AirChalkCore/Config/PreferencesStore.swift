@@ -63,9 +63,9 @@ public enum LensGeometry: Int, CaseIterable, Codable, Sendable {
 
     public var label: String {
         switch self {
-        case .circle: return "Circle"
-        case .squircle: return "Squircle"
-        case .diamond: return "Diamond"
+        case .circle: return L10n.text("geometry.circle")
+        case .squircle: return L10n.text("geometry.squircle")
+        case .diamond: return L10n.text("geometry.diamond")
         }
     }
 }
@@ -77,9 +77,9 @@ public enum RingStrokeStyle: Int, CaseIterable, Codable, Sendable {
 
     public var label: String {
         switch self {
-        case .none: return "None"
-        case .solid: return "Solid"
-        case .dashed: return "Dashed"
+        case .none: return L10n.text("ring.none")
+        case .solid: return L10n.text("ring.solid")
+        case .dashed: return L10n.text("ring.dashed")
         }
     }
 }
@@ -91,10 +91,23 @@ public enum ClickFeedbackStyle: Int, CaseIterable, Codable, Sendable {
 
     public var label: String {
         switch self {
-        case .none: return "None"
-        case .pulseScale: return "Scale"
-        case .spin: return "Rotate"
+        case .none: return L10n.text("click.none")
+        case .pulseScale: return L10n.text("click.scale")
+        case .spin: return L10n.text("click.spin")
         }
+    }
+}
+
+public enum CanvasBackdropMode: Int, CaseIterable, Sendable {
+    case transparent = 0
+    case whiteboard = 1
+    case blackboard = 2
+    case frosted = 3
+
+    public var next: CanvasBackdropMode {
+        let all = Self.allCases
+        let idx = (rawValue + 1) % all.count
+        return all[idx]
     }
 }
 
@@ -153,6 +166,11 @@ public final class GeneralPrefs: ObservableObject {
         self.mutePassthroughBanner = defaults.bool(forKey: Key.mutePassthroughBanner)
         self.snapshotFolderBookmark = defaults.data(forKey: Key.snapshotFolderBookmark)
         self.snapshotFolderDisplayPath = defaults.string(forKey: Key.snapshotFolderDisplayPath)
+        let savedLang = LanguagePreference(rawValue: defaults.string(forKey: Key.languagePreference) ?? "system") ?? .system
+        self.languagePreference = savedLang
+        if defaults === UserDefaults.standard {
+            L10n.overrideLanguage = savedLang.appLanguage
+        }
     }
 
     private enum Key {
@@ -165,6 +183,7 @@ public final class GeneralPrefs: ObservableObject {
         static let mutePassthroughBanner = "airchalk.v1.general.mutePassthroughBanner"
         static let snapshotFolderBookmark = "airchalk.v1.capture.folderBookmark"
         static let snapshotFolderDisplayPath = "airchalk.v1.capture.folderPath"
+        static let languagePreference = "airchalk.v1.general.language"
     }
 
     @Published public var showStatusItem: Bool {
@@ -209,6 +228,16 @@ public final class GeneralPrefs: ObservableObject {
 
     @Published public var snapshotFolderDisplayPath: String? {
         didSet { defaults.set(snapshotFolderDisplayPath, forKey: Key.snapshotFolderDisplayPath) }
+    }
+
+    @Published public var languagePreference: LanguagePreference {
+        didSet {
+            defaults.set(languagePreference.rawValue, forKey: Key.languagePreference)
+            if defaults === UserDefaults.standard {
+                L10n.overrideLanguage = languagePreference.appLanguage
+                NotificationCenter.default.post(name: AirChalkEvents.appChromeUpdated, object: nil)
+            }
+        }
     }
 
     public var startAtLogin: Bool {
@@ -270,6 +299,7 @@ public final class BoardPrefs: ObservableObject {
         self.lineWeightDigitModifier = DigitModifierOption(
             rawValue: defaults.object(forKey: Key.lineWeightDigitModifier) as? Int ?? 0
         ) ?? .option
+        self.noteBackdropEnabled = defaults.object(forKey: Key.noteBackdropEnabled) as? Bool ?? true
     }
 
     private enum Key {
@@ -284,6 +314,7 @@ public final class BoardPrefs: ObservableObject {
         static let backdropColor = "airchalk.v1.board.backdropColor"
         static let swatches = "airchalk.v1.board.swatches"
         static let lineWeightDigitModifier = "airchalk.v1.board.lineWeightDigitModifier"
+        static let noteBackdropEnabled = "airchalk.v1.board.noteBackdropEnabled"
     }
 
     @Published public var strokeWidth: Double {
@@ -338,6 +369,10 @@ public final class BoardPrefs: ObservableObject {
         didSet { defaults.set(lineWeightDigitModifier.rawValue, forKey: Key.lineWeightDigitModifier) }
     }
 
+    @Published public var noteBackdropEnabled: Bool {
+        didSet { defaults.set(noteBackdropEnabled, forKey: Key.noteBackdropEnabled) }
+    }
+
     public func swatchColor(at index: Int) -> NSColor {
         guard swatches.indices.contains(index) else { return Self.defaultSwatches[0].nsColor }
         return swatches[index].nsColor
@@ -355,6 +390,7 @@ public final class BoardPrefs: ObservableObject {
         backdropColor = ColorSwatch(r: 1.0, g: 1.0, b: 1.0, a: 0.98)
         swatches = Self.defaultSwatches
         lineWeightDigitModifier = .option
+        noteBackdropEnabled = true
     }
 
     private static func encodeSwatch(_ swatch: ColorSwatch, defaults: UserDefaults, key: String) {

@@ -2,6 +2,7 @@ import AppKit
 
 public final class ChalkNoteEditor: NSTextView {
     public var onRequestExit: (() -> Void)?
+    public var onRequestReedit: ((ChalkNoteEditor) -> Void)?
     public var onCommitEditing: ((ChalkNoteEditor) -> Void)?
     public var onDragMoved: ((NSEvent, ChalkNoteEditor) -> Void)?
     public var onDragEnded: ((NSEvent, ChalkNoteEditor) -> Void)?
@@ -44,12 +45,13 @@ public final class ChalkNoteEditor: NSTextView {
 
     private func commonConfigure() {
         drawsBackground = false
+        wantsLayer = true
         isRichText = false
         allowsUndo = true
         isVerticallyResizable = true
         isHorizontallyResizable = true
         autoresizingMask = []
-        textContainerInset = NSSize(width: 4, height: 4)
+        textContainerInset = NSSize(width: 8, height: 6)
         insertionPointColor = .white
     }
 
@@ -67,6 +69,16 @@ public final class ChalkNoteEditor: NSTextView {
         let effectiveColor = useRandomGradientText ? (GradientPalette.presets.randomElement()?.first ?? noteColor) : noteColor
         self.textColor = effectiveColor
         self.insertionPointColor = effectiveColor
+        if BoardPrefs.shared.noteBackdropEnabled {
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+            layer?.cornerRadius = 8
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        } else {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.cornerRadius = 0
+            layer?.borderWidth = 0
+        }
         needsDisplay = true
     }
 
@@ -114,6 +126,12 @@ public final class ChalkNoteEditor: NSTextView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 && !event.modifierFlags.contains(.command) {
+            isEditingLocked = false
+            onRequestReedit?(self)
+            super.mouseDown(with: event)
+            return
+        }
         if event.modifierFlags.contains(.command) || isEditingLocked {
             dragOrigin = event.locationInWindow
             return

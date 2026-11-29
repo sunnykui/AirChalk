@@ -7,16 +7,26 @@ public enum ChalkTool: String, CaseIterable, Codable, Sendable {
     case arrow
     case rectangle
     case circle
+    case stamp
     case note
 
     public var label: String {
+        L10n.text("tool.\(rawValue)")
+    }
+
+    public var shortcutHint: String {
         switch self {
-        case .freehand: return "Freehand"
-        case .arrow: return "Arrow"
-        case .rectangle: return "Rectangle"
-        case .circle: return "Circle"
-        case .note: return "Text"
+        case .freehand: return "F"
+        case .arrow: return "A"
+        case .rectangle: return "R"
+        case .circle: return "C"
+        case .stamp: return "N"
+        case .note: return "T"
         }
+    }
+
+    public var tooltipWithShortcut: String {
+        "\(label) (\(shortcutHint))"
     }
 
     public var symbolName: String {
@@ -25,6 +35,7 @@ public enum ChalkTool: String, CaseIterable, Codable, Sendable {
         case .arrow: return "arrow.up.right"
         case .rectangle: return "rectangle"
         case .circle: return "circle"
+        case .stamp: return "1.circle.fill"
         case .note: return "textformat"
         }
     }

@@ -562,4 +562,44 @@ struct AirChalkCoreTests {
         #expect(statusMenu.items.contains(where: { $0.title == "退出 AirChalk" }))
         #expect(!dockMenu.items.contains(where: { $0.title == "退出 AirChalk" }))
     }
+
+    // MARK: - 10. Numbered Stamps, Multi-Backdrop Cycling & Note Dark Pill
+
+    @Test("ChalkBoardController places incrementing numbered stamps, cycles backdrops, and supports undo")
+    @MainActor
+    func numberedStampsAndMultiBackdropCycle() {
+        let controller = ChalkBoardController()
+        controller.loadView()
+        controller.viewDidLoad()
+
+        // Numbered stamps increment 1 -> 2 -> 3 and reset on clear
+        controller.performAction(.toolStamp)
+        #expect(controller.currentTool == .stamp)
+        #expect(controller.upcomingStampNumber == 1)
+
+        controller.placeStamp(at: CGPoint(x: 100, y: 100))
+        controller.placeStamp(at: CGPoint(x: 200, y: 150))
+        #expect(controller.strokeCount == 2)
+        #expect(controller.upcomingStampNumber == 3)
+
+        controller.performAction(.undo)
+        #expect(controller.strokeCount == 1)
+        controller.performAction(.redo)
+        #expect(controller.strokeCount == 2)
+
+        controller.clearCanvasImmediate()
+        #expect(controller.strokeCount == 0)
+        #expect(controller.upcomingStampNumber == 1)
+
+        // Backdrop cycles: transparent -> whiteboard -> blackboard -> frosted -> transparent
+        #expect(controller.currentBackdropMode == .transparent)
+        controller.performAction(.toggleWhiteboard)
+        #expect(controller.currentBackdropMode == .whiteboard)
+        controller.performAction(.toggleWhiteboard)
+        #expect(controller.currentBackdropMode == .blackboard)
+        controller.performAction(.toggleWhiteboard)
+        #expect(controller.currentBackdropMode == .frosted)
+        controller.performAction(.toggleWhiteboard)
+        #expect(controller.currentBackdropMode == .transparent)
+    }
 }

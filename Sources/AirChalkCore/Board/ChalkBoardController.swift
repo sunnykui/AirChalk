@@ -36,8 +36,10 @@ public final class ChalkBoardController: NSViewController {
     private var activeColor: NSColor = BoardPrefs.shared.swatchColor(at: 0)
     private var gradientEnabled = false
     private var highlighterEnabled = false
-    private var whiteboardEnabled = false
+    private var backdropMode: CanvasBackdropMode = .transparent
+    private var frostedBackdropView: NSVisualEffectView?
     private var touchDrawEnabled = false
+    private var nextStampNumber = 1
 
     private var activeSmoother: StrokeSmoother?
     private var activeShapeLayer: CAShapeLayer?
@@ -103,10 +105,32 @@ public final class ChalkBoardController: NSViewController {
         paletteDock.onSelectTool = { [weak self] tool in self?.selectTool(tool) }
         paletteDock.onSelectColorIndex = { [weak self] idx in self?.selectSwatch(index: idx) }
         paletteDock.onToggleGradient = { [weak self] in self?.toggleGradient() }
+        paletteDock.onCycleStrokeWidth = { [weak self] in self?.cycleStrokeWidthPreset() }
+        paletteDock.onToggleHighlighter = { [weak self] in self?.perform(.toggleHighlighter) }
+        paletteDock.onCycleBackdrop = { [weak self] in self?.perform(.toggleWhiteboard) }
+        paletteDock.onUndo = { [weak self] in self?.perform(.undo) }
+        paletteDock.onSnapshot = { [weak self] in self?.perform(.saveSnapshot) }
         paletteDock.onErase = { [weak self] in self?.eraseSelectionOrAll() }
         paletteDock.onClose = { [weak self] in self?.onRequestStop?() }
         view.addSubview(paletteDock)
-        paletteDock.updateSelection(tool: activeTool, gradientActive: gradientEnabled)
+        syncPaletteVisualState()
+    }
+
+    private func syncPaletteVisualState() {
+        paletteDock.updateSelection(
+            tool: activeTool,
+            gradientActive: gradientEnabled,
+            highlighterActive: highlighterEnabled,
+            backdropActive: backdropMode != .transparent
+        )
+    }
+
+    private func cycleStrokeWidthPreset() {
+        let presets: [Double] = [3, 6, 12, 20]
+        let current = boardPrefs.strokeWidth
+        let next = presets.first(where: { $0 > current + 0.5 }) ?? presets[0]
+        boardPrefs.strokeWidth = next
+        onShowStatusBanner?("\(L10n.text("set.line_weight")): \(Int(next)) pt")
     }
 
     private func setupCursorBadge() {
@@ -266,6 +290,24 @@ public final class ChalkBoardController: NSViewController {
             return true
         }
 
+        // Delete / Backspace removes selected annotations
+        if !selectedItems.isEmpty && (event.keyCode == 51 || event.keyCode == 117) {
+            eraseSelectionOrAll()
+            return true
+        }
+
+        // Arrow keys nudge selected annotations (Shift = 10pt, normal = 2pt)
+        if !selectedItems.isEmpty {
+            let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 2
+            switch event.keyCode {
+            case 123: moveSelectionBy(dx: -step, dy: 0); return true
+            case 124: moveSelectionBy(dx: step, dy: 0); return true
+            case 125: moveSelectionBy(dx: 0, dy: -step); return true
+            case 126: moveSelectionBy(dx: 0, dy: step); return true
+            default: break
+            }
+        }
+
         // Configurable modifier + digits 1...9 sets line weight directly
         if event.modifierFlags.contains(boardPrefs.lineWeightDigitModifier.eventFlag),
            let chars = event.charactersIgnoringModifiers,
@@ -285,10 +327,12 @@ public final class ChalkBoardController: NSViewController {
     public var currentTool: ChalkTool { activeTool }
     public var strokeCount: Int { strokeLayers.count }
     public var noteCount: Int { noteEditors.count }
-    public var isWhiteboardEnabled: Bool { whiteboardEnabled }
+    public var currentBackdropMode: CanvasBackdropMode { backdropMode }
+    public var isWhiteboardEnabled: Bool { backdropMode != .transparent }
     public var isHighlighterEnabled: Bool { highlighterEnabled }
     public var isGradientEnabled: Bool { gradientEnabled }
     public var isTouchDrawEnabled: Bool { touchDrawEnabled }
+    public var upcomingStampNumber: Int { nextStampNumber }
 
     public func performAction(_ action: BoardAction) {
         perform(action)
@@ -300,6 +344,7 @@ public final class ChalkBoardController: NSViewController {
         case .toolArrow: selectTool(.arrow)
         case .toolRectangle: selectTool(.rectangle)
         case .toolCircle: selectTool(.circle)
+        case .toolStamp: selectTool(.stamp)
         case .toolNote: selectTool(.note)
         case .swatch1: selectSwatch(index: 0)
         case .swatch2: selectSwatch(index: 1)
@@ -309,12 +354,10 @@ public final class ChalkBoardController: NSViewController {
         case .toggleGradient: toggleGradient()
         case .toggleHighlighter:
             highlighterEnabled.toggle()
+            syncPaletteVisualState()
             onShowStatusBanner?(highlighterEnabled ? L10n.text("banner.highlighter_on") : L10n.text("banner.highlighter_off"))
         case .toggleWhiteboard:
-            whiteboardEnabled.toggle()
-            view.layer?.backgroundColor = whiteboardEnabled
-                ? boardPrefs.backdropColor.nsColor.cgColor
-                : NSColor.clear.cgColor
+            applyBackdropMode(backdropMode.next)
         case .toggleTouchDraw:
             touchDrawEnabled.toggle()
             if !touchDrawEnabled, let lastPt = view.window?.mouseLocationOutsideOfEventStream {
@@ -352,23 +395,52 @@ public final class ChalkBoardController: NSViewController {
         }
     }
 
+    private func applyBackdropMode(_ mode: CanvasBackdropMode) {
+        backdropMode = mode
+        frostedBackdropView?.removeFromSuperview()
+        frostedBackdropView = nil
+
+        switch mode {
+        case .transparent:
+            view.layer?.backgroundColor = NSColor.clear.cgColor
+            onShowStatusBanner?(L10n.text("banner.backdrop_off"))
+        case .whiteboard:
+            view.layer?.backgroundColor = boardPrefs.backdropColor.nsColor.cgColor
+            onShowStatusBanner?(L10n.text("banner.backdrop_whiteboard"))
+        case .blackboard:
+            view.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 0.96).cgColor
+            onShowStatusBanner?(L10n.text("banner.backdrop_blackboard"))
+        case .frosted:
+            view.layer?.backgroundColor = NSColor.clear.cgColor
+            let fx = NSVisualEffectView(frame: view.bounds)
+            fx.autoresizingMask = [.width, .height]
+            fx.material = .hudWindow
+            fx.blendingMode = .behindWindow
+            fx.state = .active
+            view.addSubview(fx, positioned: .below, relativeTo: view.subviews.first)
+            frostedBackdropView = fx
+            onShowStatusBanner?(L10n.text("banner.backdrop_frosted"))
+        }
+        syncPaletteVisualState()
+    }
+
     private func selectTool(_ tool: ChalkTool) {
         if tool != .note { previousDrawingTool = tool }
         activeTool = tool
-        paletteDock.updateSelection(tool: tool, gradientActive: gradientEnabled)
+        syncPaletteVisualState()
         cursorBadge.update(tool: tool, color: activeColor, isGradient: gradientEnabled)
     }
 
     private func selectSwatch(index: Int) {
         gradientEnabled = false
         activeColor = boardPrefs.swatchColor(at: index)
-        paletteDock.updateSelection(tool: activeTool, gradientActive: false)
+        syncPaletteVisualState()
         cursorBadge.update(tool: activeTool, color: activeColor, isGradient: false)
     }
 
     private func toggleGradient() {
         gradientEnabled.toggle()
-        paletteDock.updateSelection(tool: activeTool, gradientActive: gradientEnabled)
+        syncPaletteVisualState()
         cursorBadge.update(tool: activeTool, color: activeColor, isGradient: gradientEnabled)
     }
 
@@ -382,7 +454,7 @@ public final class ChalkBoardController: NSViewController {
         } else {
             cursorBadge.isHidden = true
         }
-        if touchDrawEnabled && activeTool != .note {
+        if touchDrawEnabled && activeTool != .note && activeTool != .stamp {
             if activeShapeLayer == nil {
                 beginStroke(at: pt, modifiers: event.modifierFlags)
             } else {
@@ -403,6 +475,12 @@ public final class ChalkBoardController: NSViewController {
 
         if activeTool == .note {
             spawnNoteEditor(at: pt)
+            return
+        }
+
+        if activeTool == .stamp {
+            finishActiveNoteEditing()
+            placeStamp(at: pt, invertedFade: event.modifierFlags.contains(.control))
             return
         }
 
@@ -431,8 +509,55 @@ public final class ChalkBoardController: NSViewController {
 
     // MARK: - Vector Drawing Pipeline
 
+    public func placeStamp(at point: CGPoint, invertedFade: Bool = false) {
+        let number = nextStampNumber
+        nextStampNumber += 1
+
+        let radius: CGFloat = max(16, min(32, CGFloat(boardPrefs.strokeWidth) * 2.4 + 10))
+        let circleRect = CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)
+
+        let badge = CAShapeLayer()
+        badge.frame = view.bounds
+        badge.path = CGPath(ellipseIn: circleRect, transform: nil)
+        let fill = gradientEnabled ? (GradientPalette.presets.randomElement()?.first ?? activeColor) : activeColor
+        badge.fillColor = fill.cgColor
+        badge.strokeColor = NSColor.white.cgColor
+        badge.lineWidth = 2.2
+        badge.shadowColor = NSColor.black.cgColor
+        badge.shadowOpacity = 0.35
+        badge.shadowRadius = 4
+        badge.shadowOffset = CGSize(width: 0, height: -2)
+
+        let textLayer = CATextLayer()
+        let fontSize = radius * 1.08
+        textLayer.string = "\(number)"
+        textLayer.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+        textLayer.fontSize = fontSize
+        textLayer.foregroundColor = NSColor.white.cgColor
+        textLayer.alignmentMode = .center
+        textLayer.contentsScale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        textLayer.frame = CGRect(
+            x: circleRect.minX,
+            y: circleRect.midY - fontSize * 0.62,
+            width: circleRect.width,
+            height: fontSize * 1.25
+        )
+        badge.addSublayer(textLayer)
+
+        strokeLayers.append(badge)
+        view.layer?.insertSublayer(badge, below: paletteDock.layer)
+        recordUndoGroup {
+            registerAddStrokeUndo(shape: badge, gradient: nil)
+        }
+
+        let shouldAutoFade = boardPrefs.autoFadeEnabled != invertedFade
+        if shouldAutoFade {
+            scheduleAutoFade(shape: badge, gradient: nil)
+        }
+    }
+
     public func beginStroke(at point: CGPoint, modifiers: NSEvent.ModifierFlags = [], pressure: Float = 0, isStylus: Bool = false) {
-        guard activeTool != .note else { return }
+        guard activeTool != .note && activeTool != .stamp else { return }
         dragOrigin = point
         constrainedMode = modifiers.contains(.shift)
         fillShapeMode = modifiers.contains(.option)
@@ -502,7 +627,7 @@ public final class ChalkBoardController: NSViewController {
         case .circle:
             let rect = GeometryBuilder.boundingRect(from: dragOrigin, to: point, square: constrainedMode)
             updatedPath = GeometryBuilder.ellipsePath(in: rect)
-        case .note:
+        case .stamp, .note:
             return
         }
 
@@ -568,6 +693,9 @@ public final class ChalkBoardController: NSViewController {
         editor.onRequestExit = { [weak self] in
             self?.finishActiveNoteEditing()
             if let prev = self?.previousDrawingTool { self?.selectTool(prev) }
+        }
+        editor.onRequestReedit = { [weak self] targetEditor in
+            self?.view.window?.makeFirstResponder(targetEditor)
         }
         view.addSubview(editor, positioned: .below, relativeTo: paletteDock)
         noteEditors.append(editor)
@@ -735,6 +863,7 @@ public final class ChalkBoardController: NSViewController {
         for (layer, originalPath) in savedStrokePaths {
             if let moved = originalPath.copy(using: &tx) {
                 layer.path = moved
+                recenterSublayerLabels(in: layer, bounds: moved.boundingBoxOfPath)
                 if let grad = gradientMaskPairs[layer] { grad.mask = layer }
             }
         }
@@ -753,12 +882,27 @@ public final class ChalkBoardController: NSViewController {
             canvasUndo.registerUndo(withTarget: self) { target in
                 for (layer, path) in previousPaths {
                     layer.path = path
+                    target.recenterSublayerLabels(in: layer, bounds: path.boundingBoxOfPath)
                     if let grad = target.gradientMaskPairs[layer] { grad.mask = layer }
                 }
                 for (editor, origin) in previousOrigins {
                     editor.setFrameOrigin(origin)
                 }
                 target.refreshHighlightBoxes()
+            }
+        }
+    }
+
+    private func recenterSublayerLabels(in layer: CAShapeLayer, bounds: CGRect) {
+        guard let sublayers = layer.sublayers else { return }
+        for sub in sublayers {
+            if let text = sub as? CATextLayer {
+                text.frame = CGRect(
+                    x: bounds.minX,
+                    y: bounds.midY - text.fontSize * 0.62,
+                    width: bounds.width,
+                    height: text.fontSize * 1.25
+                )
             }
         }
     }
@@ -944,6 +1088,7 @@ public final class ChalkBoardController: NSViewController {
             editor.removeFromSuperview()
         }
         noteEditors.removeAll()
+        nextStampNumber = 1
         canvasUndo.removeAllActions()
     }
 

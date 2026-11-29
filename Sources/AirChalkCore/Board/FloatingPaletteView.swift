@@ -5,6 +5,11 @@ public final class FloatingPaletteView: NSView {
     public var onSelectTool: ((ChalkTool) -> Void)?
     public var onSelectColorIndex: ((Int) -> Void)?
     public var onToggleGradient: (() -> Void)?
+    public var onCycleStrokeWidth: (() -> Void)?
+    public var onToggleHighlighter: (() -> Void)?
+    public var onCycleBackdrop: (() -> Void)?
+    public var onUndo: (() -> Void)?
+    public var onSnapshot: (() -> Void)?
     public var onErase: (() -> Void)?
     public var onClose: (() -> Void)?
 
@@ -12,6 +17,8 @@ public final class FloatingPaletteView: NSView {
     private var colorButtons: [NSButton] = []
     private var toolButtons: [ChalkTool: NSButton] = [:]
     private var gradientButton: NSButton!
+    private var highlighterButton: NSButton!
+    private var backdropButton: NSButton!
     private var dragAnchor: CGPoint?
 
     public override init(frame frameRect: NSRect) {
@@ -78,11 +85,21 @@ public final class FloatingPaletteView: NSView {
         stack.addArrangedSubview(makeDivider())
 
         for tool in ChalkTool.allCases {
-            let btn = makeIconButton(symbol: tool.symbolName, tooltip: tool.label, action: #selector(handleTool(_:)))
+            let btn = makeIconButton(symbol: tool.symbolName, tooltip: tool.tooltipWithShortcut, action: #selector(handleTool(_:)))
             btn.tag = ChalkTool.allCases.firstIndex(of: tool) ?? 0
             toolButtons[tool] = btn
             stack.addArrangedSubview(btn)
         }
+
+        stack.addArrangedSubview(makeDivider())
+
+        stack.addArrangedSubview(makeIconButton(symbol: "lineweight", tooltip: L10n.text("palette.weight"), action: #selector(handleCycleWeight)))
+        highlighterButton = makeIconButton(symbol: "highlighter", tooltip: L10n.text("palette.highlighter"), action: #selector(handleHighlighter))
+        stack.addArrangedSubview(highlighterButton)
+        backdropButton = makeIconButton(symbol: "rectangle.on.rectangle.angled", tooltip: L10n.text("palette.backdrop"), action: #selector(handleBackdrop))
+        stack.addArrangedSubview(backdropButton)
+        stack.addArrangedSubview(makeIconButton(symbol: "arrow.uturn.backward", tooltip: L10n.text("palette.undo"), action: #selector(handleUndo)))
+        stack.addArrangedSubview(makeIconButton(symbol: "camera", tooltip: L10n.text("palette.snapshot"), action: #selector(handleSnapshot)))
 
         stack.addArrangedSubview(makeDivider())
 
@@ -151,14 +168,25 @@ public final class FloatingPaletteView: NSView {
         }
     }
 
-    public func updateSelection(tool: ChalkTool, gradientActive: Bool) {
+    public func updateSelection(
+        tool: ChalkTool,
+        gradientActive: Bool,
+        highlighterActive: Bool = false,
+        backdropActive: Bool = false
+    ) {
         for (t, btn) in toolButtons {
             let active = (t == tool)
-            btn.layer?.backgroundColor = active ? NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor : NSColor.clear.cgColor
+            btn.layer?.backgroundColor = active ? NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
             btn.contentTintColor = active ? .controlAccentColor : .labelColor
         }
-        gradientButton.layer?.backgroundColor = gradientActive ? NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor : NSColor.clear.cgColor
+        gradientButton.layer?.backgroundColor = gradientActive ? NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
         gradientButton.contentTintColor = gradientActive ? .controlAccentColor : .labelColor
+
+        highlighterButton.layer?.backgroundColor = highlighterActive ? NSColor.systemYellow.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
+        highlighterButton.contentTintColor = highlighterActive ? .systemYellow : .labelColor
+
+        backdropButton.layer?.backgroundColor = backdropActive ? NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
+        backdropButton.contentTintColor = backdropActive ? .controlAccentColor : .labelColor
     }
 
     @objc private func handleSwatch(_ sender: NSButton) { onSelectColorIndex?(sender.tag) }
@@ -167,6 +195,11 @@ public final class FloatingPaletteView: NSView {
         let all = ChalkTool.allCases
         if all.indices.contains(sender.tag) { onSelectTool?(all[sender.tag]) }
     }
+    @objc private func handleCycleWeight() { onCycleStrokeWidth?() }
+    @objc private func handleHighlighter() { onToggleHighlighter?() }
+    @objc private func handleBackdrop() { onCycleBackdrop?() }
+    @objc private func handleUndo() { onUndo?() }
+    @objc private func handleSnapshot() { onSnapshot?() }
     @objc private func handleErase() { onErase?() }
     @objc private func handleClose() { onClose?() }
 
