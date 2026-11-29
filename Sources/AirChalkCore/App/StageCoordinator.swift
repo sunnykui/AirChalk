@@ -286,7 +286,7 @@ public final class StageCoordinator {
     public func showPreferences() {
         if preferencesWindow == nil {
             preferencesWindow = HostedWindowController(
-                title: "AirChalk \(L10n.text("tab.general"))",
+                title: L10n.text("settings.title"),
                 size: NSSize(width: 580, height: 500),
                 resizable: false,
                 content: PreferencesScene()
@@ -301,12 +301,15 @@ public final class StageCoordinator {
             return
         }
         if cheatsheetWindow == nil {
-            cheatsheetWindow = HostedWindowController(
+            let controller = HostedWindowController(
                 title: L10n.text("cheatsheet.title"),
                 size: NSSize(width: 380, height: 480),
                 resizable: false,
                 content: KeybindingCheatsheetView()
             )
+            controller.window?.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 3)
+            controller.window?.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            cheatsheetWindow = controller
         }
         cheatsheetWindow?.present()
     }
