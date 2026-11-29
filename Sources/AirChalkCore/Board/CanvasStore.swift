@@ -24,8 +24,30 @@ public struct ClipboardSnapshot {
     public var shadowOpacity: Float = 0
 }
 
-private struct SendableBox<T>: @unchecked Sendable {
-    let value: T
+private struct StrokeUndoPayload: @unchecked Sendable {
+    let shape: CAShapeLayer
+    let gradient: CAGradientLayer?
+}
+
+private struct NoteUndoPayload: @unchecked Sendable {
+    let editor: ChalkNoteEditor
+}
+
+private struct BatchRemovePayload: @unchecked Sendable {
+    let strokes: [(CAShapeLayer, CAGradientLayer?)]
+    let notes: [ChalkNoteEditor]
+}
+
+private struct TranslationUndoPayload: @unchecked Sendable {
+    let paths: [CAShapeLayer: CGPath]
+    let origins: [ChalkNoteEditor: CGPoint]
+    let onChanged: @MainActor () -> Void
+}
+
+private struct NoteTextUndoPayload: @unchecked Sendable {
+    let editor: ChalkNoteEditor
+    let targetText: String
+    let inverseText: String
 }
 
 @MainActor
@@ -461,24 +483,23 @@ public final class CanvasStore {
         origins: [ChalkNoteEditor: CGPoint],
         onChanged: @escaping @MainActor () -> Void
     ) {
-        let boxed = SendableBox(value: (paths, origins, onChanged))
+        let payload = TranslationUndoPayload(paths: paths, origins: origins, onChanged: onChanged)
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                let (savedPaths, savedOrigins, callback) = boxed.value
                 var redoPaths: [CAShapeLayer: CGPath] = [:]
                 var redoOrigins: [ChalkNoteEditor: CGPoint] = [:]
-                for (layer, path) in savedPaths {
+                for (layer, path) in payload.paths {
                     if let cur = layer.path { redoPaths[layer] = cur }
                     layer.path = path
                     target.recenterSublayerLabels(in: layer, bounds: path.boundingBoxOfPath)
                     if let grad = target.gradientMaskPairs[layer] { grad.mask = layer }
                 }
-                for (editor, origin) in savedOrigins {
+                for (editor, origin) in payload.origins {
                     redoOrigins[editor] = editor.frame.origin
                     editor.setFrameOrigin(origin)
                 }
-                callback()
-                target.registerTranslationUndoStep(paths: redoPaths, origins: redoOrigins, onChanged: callback)
+                payload.onChanged()
+                target.registerTranslationUndoStep(paths: redoPaths, origins: redoOrigins, onChanged: payload.onChanged)
             }
         }
     }
@@ -490,13 +511,16 @@ public final class CanvasStore {
     }
 
     private func registerNoteTextStep(editor: ChalkNoteEditor, targetText: String, inverseText: String) {
-        let boxed = SendableBox(value: (editor, targetText, inverseText))
+        let payload = NoteTextUndoPayload(editor: editor, targetText: targetText, inverseText: inverseText)
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                let (ed, nextStr, prevStr) = boxed.value
-                ed.string = nextStr
-                ed.resizeToFitContent()
-                target.registerNoteTextStep(editor: ed, targetText: prevStr, inverseText: nextStr)
+                payload.editor.string = payload.targetText
+                payload.editor.resizeToFitContent()
+                target.registerNoteTextStep(
+                    editor: payload.editor,
+                    targetText: payload.inverseText,
+                    inverseText: payload.targetText
+                )
             }
         }
     }
@@ -549,16 +573,14 @@ public final class CanvasStore {
     // MARK: - Concurrency-Safe Undo Registration Helpers
 
     private func registerAddStrokeUndo(shape: CAShapeLayer, gradient: CAGradientLayer?) {
-        let boxed = SendableBox(value: (shape, gradient))
+        let payload = StrokeUndoPayload(shape: shape, gradient: gradient)
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                let (s, _) = boxed.value
-                target.removeStroke(s)
+                target.removeStroke(payload.shape)
                 target.undoManager.registerUndo(withTarget: target) { redoTarget in
                     MainActor.assumeIsolated {
-                        let (rs, rg) = boxed.value
-                        redoTarget.addStroke(rs, gradient: rg, recordUndo: false)
-                        redoTarget.registerAddStrokeUndo(shape: rs, gradient: rg)
+                        redoTarget.addStroke(payload.shape, gradient: payload.gradient, recordUndo: false)
+                        redoTarget.registerAddStrokeUndo(shape: payload.shape, gradient: payload.gradient)
                     }
                 }
             }
@@ -566,16 +588,14 @@ public final class CanvasStore {
     }
 
     private func registerAddNoteUndo(_ editor: ChalkNoteEditor) {
-        let boxed = SendableBox(value: editor)
+        let payload = NoteUndoPayload(editor: editor)
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                let ed = boxed.value
-                target.removeNote(ed)
+                target.removeNote(payload.editor)
                 target.undoManager.registerUndo(withTarget: target) { redoTarget in
                     MainActor.assumeIsolated {
-                        let red = boxed.value
-                        redoTarget.addNote(red, recordUndo: false)
-                        redoTarget.registerAddNoteUndo(red)
+                        redoTarget.addNote(payload.editor, recordUndo: false)
+                        redoTarget.registerAddNoteUndo(payload.editor)
                     }
                 }
             }
@@ -586,26 +606,24 @@ public final class CanvasStore {
         strokes: [(CAShapeLayer, CAGradientLayer?)],
         notes: [ChalkNoteEditor]
     ) {
-        let boxed = SendableBox(value: (strokes, notes))
+        let payload = BatchRemovePayload(strokes: strokes, notes: notes)
         undoManager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated {
-                let (sList, nList) = boxed.value
-                for (shape, grad) in sList {
+                for (shape, grad) in payload.strokes {
                     target.addStroke(shape, gradient: grad, recordUndo: false)
                 }
-                for note in nList {
+                for note in payload.notes {
                     target.addNote(note, recordUndo: false)
                 }
                 target.undoManager.registerUndo(withTarget: target) { redoTarget in
                     MainActor.assumeIsolated {
-                        let (rsList, rnList) = boxed.value
-                        for (shape, _) in rsList {
+                        for (shape, _) in payload.strokes {
                             redoTarget.removeStroke(shape)
                         }
-                        for note in rnList {
+                        for note in payload.notes {
                             redoTarget.removeNote(note)
                         }
-                        redoTarget.registerBatchRemoveUndo(strokes: rsList, notes: rnList)
+                        redoTarget.registerBatchRemoveUndo(strokes: payload.strokes, notes: payload.notes)
                     }
                 }
             }
