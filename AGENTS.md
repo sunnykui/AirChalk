@@ -7,7 +7,7 @@
 - **What AirChalk Is**: An open-source, **zero-third-party-dependency** native macOS (`macOS 13.0+`) screen annotation and real-time cursor effects app (`com.airchalk.app`, `LSUIElement = true`).
 - **Tech Stack**: Pure Swift (`swift-tools-version: 5.9`, Swift 6 concurrency-clean), `AppKit`, `SwiftUI`, `QuartzCore`, `CoreGraphics`, `CoreImage`, `ScreenCaptureKit`, `Carbon` (`RegisterEventHotKey`), `ServiceManagement`, `UserNotifications`, and `Testing` (Swift Testing).
 - **Repository**: `https://github.com/sunnykui/AirChalk` (MIT License).
-- **Current State**: `v1.0.0` shipped & live on GitHub Releases; modular `Board/` refactor landed on `main` (`31/31` tests passing, `0` warnings, `5/5` smoke checks passing).
+- **Current State**: `v1.0.1` shipped & live on GitHub Releases; modular `Board/` refactor landed on `main` (`32/32` tests passing, `0` warnings, `5/5` smoke checks passing).
 
 ## 2. Quick Directory & Module Map
 

@@ -10,7 +10,7 @@ AirChalk aims to be the **fastest, cleanest, most reliable open-source screen an
 
 ---
 
-## 2. Current Milestone Status (`main` / `v1.0.0+`)
+## 2. Current Milestone Status (`main` / `v1.0.1+`)
 
 | Capability Area | Status | Implementation & Verification Notes |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ AirChalk aims to be the **fastest, cleanest, most reliable open-source screen an
 | Annotated Screenshots (`⌘S` / `⇧⌘C`) & Custom Shutter Sound | Done | Security-scoped bookmarks, clipboard copy, programmatic `shutter.wav` + Settings toggle |
 | Dual-Layer Shortcuts & Conflict Detection | Done | Carbon `RegisterEventHotKey` + board shortcuts, group clear, live recorder |
 | Bilingual UI (`en` + `zh-Hans`) & GitHub Update Checker | Done | Runtime language switcher, SemVer `UpdateChecker` querying GitHub Releases API |
-| Automated Testing, CI/CD & Open-Source Release | Done | `31/31` Swift Testing tests, `5/5` smoke checks, GitHub Actions `CI` + `Release` (`DMG`/`ZIP`/`SHA256SUMS.txt`) |
+| Automated Testing, CI/CD & Open-Source Release | Done | `32/32` Swift Testing tests, `5/5` smoke checks, GitHub Actions `CI` + `Release` (`DMG`/`ZIP`/`SHA256SUMS.txt`) |
 
 ---
 

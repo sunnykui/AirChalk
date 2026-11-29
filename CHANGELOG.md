@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+
 ### Changed
 - Modularized `Board/` into `CanvasStore`, `CanvasSelectionController`, and `ChalkBoardController` with constructor dependency injection and symmetric Undo/Redo on batch removal, translation, and note edits.
 - Hardened multi-monitor key routing, `LoupeCaptureStream` generation-safe `SCStream` lifecycle, `HotkeyRegistry` primary-modifier enforcement, `ScreenSnapper` default `~/Desktop` resolution, and zero-warning Swift 6 concurrency compliance (`-warnings-as-errors`).
