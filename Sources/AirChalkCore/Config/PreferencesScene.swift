@@ -301,12 +301,16 @@ public struct OnboardingSheet: View {
                 .foregroundColor(.accentColor)
             Text(L10n.text("onboarding.title"))
                 .font(.title.bold())
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Draw freehand strokes, arrows, shapes, and text over any app or fullscreen slide.", systemImage: "pencil.tip.crop.circle")
-                Label("Highlight, spotlight, or magnify around your cursor with ScreenCaptureKit.", systemImage: "cursorarrow.rays")
-                Label("Use the menu bar icon or global shortcuts (⌃⌥A, ⌃⌥H, ⌃⌥S, ⌃⌥Z) anytime.", systemImage: "command")
+            VStack(alignment: .leading, spacing: 12) {
+                Label(L10n.text("onboarding.bullet1"), systemImage: "pencil.tip.crop.circle")
+                    .fixedSize(horizontal: false, vertical: true)
+                Label(L10n.text("onboarding.bullet2"), systemImage: "cursorarrow.rays")
+                    .fixedSize(horizontal: false, vertical: true)
+                Label(L10n.text("onboarding.bullet3"), systemImage: "command")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .font(.system(size: 13))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
 
             Button(L10n.text("onboarding.cta")) {

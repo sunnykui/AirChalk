@@ -149,7 +149,11 @@ public final class ChalkBoardController: NSViewController {
     public func recenterPaletteDock() {
         let size = paletteDock.frame.size
         let x = max(12, (view.bounds.width - size.width) / 2.0)
-        let y: CGFloat = 44
+        var y: CGFloat = 44
+        if let screen = view.window?.screen ?? NSScreen.screenContainingPointer {
+            let bottomInset = max(0, screen.visibleFrame.minY - screen.frame.minY)
+            y = max(44, bottomInset + 24)
+        }
         paletteDock.setFrameOrigin(CGPoint(x: x, y: y))
     }
 
@@ -235,6 +239,7 @@ public final class ChalkBoardController: NSViewController {
             window.resignKey()
             cursorBadge.isHidden = true
         } else {
+            NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             cursorBadge.isHidden = !boardPrefs.showCursorBadge
         }

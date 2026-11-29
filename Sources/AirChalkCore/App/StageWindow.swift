@@ -30,6 +30,8 @@ public final class ChalkBoardPanel: NSPanel {
             defer: false
         )
         applyFullscreenStageStyle(level: .screenSaver)
+        // Non-zero alpha ensures macOS WindowServer hit-tests mouse events across the entire overlay.
+        backgroundColor = NSColor(white: 0.0, alpha: 0.005)
         acceptsMouseMovedEvents = true
     }
 

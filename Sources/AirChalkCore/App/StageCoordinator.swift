@@ -31,6 +31,7 @@ public final class StageCoordinator {
     private var onboardingWindow: HostedWindowController<OnboardingSheet>?
     private var spaceObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
+    private var previousFrontApp: NSRunningApplication?
 
     public init() {}
 
@@ -81,6 +82,10 @@ public final class StageCoordinator {
     }
 
     public func startBoard(showControls: Bool = true) {
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousFrontApp = front
+        }
         controlsVisible = showControls
         isBoardActive = true
         reconcileBoardScreens(showControls: showControls, prepareNewSession: true)
@@ -148,7 +153,8 @@ public final class StageCoordinator {
         }
 
         if !GeneralPrefs.shared.passthroughFirst {
-            keyPanel?.makeKey()
+            NSApp.activate(ignoringOtherApps: true)
+            keyPanel?.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -173,6 +179,8 @@ public final class StageCoordinator {
             slot.controller.teardownSession()
             slot.panel.orderOut(nil)
         }
+        previousFrontApp?.activate()
+        previousFrontApp = nil
         onStateChanged?()
     }
 
@@ -307,7 +315,7 @@ public final class StageCoordinator {
         if onboardingWindow == nil {
             onboardingWindow = HostedWindowController(
                 title: L10n.text("onboarding.title"),
-                size: NSSize(width: 460, height: 320),
+                size: NSSize(width: 480, height: 370),
                 resizable: false,
                 content: OnboardingSheet { [weak self] in
                     self?.onboardingWindow?.window?.close()

@@ -520,6 +520,12 @@ struct AirChalkCoreTests {
     func stageCoordinatorAndMenuIntegration() {
         defer { L10n.overrideLanguage = nil }
 
+        // Verify ChalkBoardPanel uses non-zero background alpha so macOS hit-tests mouse drags
+        let panel = ChalkBoardPanel(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        #expect(panel.backgroundColor.alphaComponent > 0.0)
+        #expect(panel.backgroundColor.alphaComponent < 0.02)
+        #expect(panel.canBecomeKey == true)
+
         let coordinator = StageCoordinator()
         #expect(coordinator.isBoardActive == false)
         #expect(coordinator.activeBoardCount == 0)
