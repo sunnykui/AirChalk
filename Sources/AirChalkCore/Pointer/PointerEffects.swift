@@ -15,6 +15,17 @@ public enum PointerCoordinateMath {
         )
     }
 
+    public static func clampedLensCenter(localPoint: CGPoint, diameter: CGFloat, screenSize: CGSize) -> CGPoint {
+        let half = diameter / 2.0
+        guard screenSize.width > diameter, screenSize.height > diameter else {
+            return CGPoint(x: screenSize.width / 2.0, y: screenSize.height / 2.0)
+        }
+        return CGPoint(
+            x: min(max(half, localPoint.x), screenSize.width - half),
+            y: min(max(half, localPoint.y), screenSize.height - half)
+        )
+    }
+
     public static func loupeSourceRect(
         screenFrame: CGRect,
         pointerGlobal: CGPoint,
@@ -27,9 +38,46 @@ public enum PointerCoordinateMath {
         let outputSize = fullScreen ? screenFrame.size : CGSize(width: diameter, height: diameter)
         let srcW = min(screenFrame.width, outputSize.width / zoom)
         let srcH = min(screenFrame.height, outputSize.height / zoom)
-        let clampedX = min(max(0, local.x - srcW / 2.0), max(0, screenFrame.width - srcW))
-        let clampedY = min(max(0, local.y - srcH / 2.0), max(0, screenFrame.height - srcH))
+        let clampedX: CGFloat
+        let clampedY: CGFloat
+        if fullScreen && screenFrame.width > 0 && screenFrame.height > 0 {
+            let normX = min(max(0, local.x / screenFrame.width), 1)
+            let normY = min(max(0, local.y / screenFrame.height), 1)
+            clampedX = normX * max(0, screenFrame.width - srcW)
+            clampedY = normY * max(0, screenFrame.height - srcH)
+        } else {
+            clampedX = min(max(0, local.x - srcW / 2.0), max(0, screenFrame.width - srcW))
+            clampedY = min(max(0, local.y - srcH / 2.0), max(0, screenFrame.height - srcH))
+        }
         return CGRect(x: clampedX, y: clampedY, width: srcW, height: srcH)
+    }
+}
+
+private final class ObserverBag {
+    private var pairs: [(NotificationCenter, NSObjectProtocol)] = []
+    private var monitors: [Any] = []
+
+    func addObserver(_ center: NotificationCenter, _ token: NSObjectProtocol) {
+        pairs.append((center, token))
+    }
+
+    func addMonitor(_ monitor: Any?) {
+        if let monitor { monitors.append(monitor) }
+    }
+
+    func removeAll() {
+        for (center, token) in pairs {
+            center.removeObserver(token)
+        }
+        pairs.removeAll()
+        for m in monitors {
+            NSEvent.removeMonitor(m)
+        }
+        monitors.removeAll()
+    }
+
+    deinit {
+        removeAll()
     }
 }
 
@@ -54,12 +102,11 @@ struct HaloOverlayView: View {
 
     var body: some View {
         ZStack {
-            if shouldShowHalo {
-                haloBody
-                    .position(x: tracker.localPoint.x, y: tracker.localPoint.y)
-                    .animation(.easeOut(duration: 0.14), value: tracker.isClickActive)
-                    .animation(.easeOut(duration: 0.25), value: tracker.isIdleHidden)
-            }
+            haloBody
+                .opacity(shouldShowHalo ? 1.0 : 0.0)
+                .position(x: tracker.localPoint.x, y: tracker.localPoint.y)
+                .animation(.easeOut(duration: 0.16), value: tracker.isClickActive)
+                .animation(.easeOut(duration: 0.25), value: tracker.isIdleHidden)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
@@ -114,15 +161,19 @@ struct HaloOverlayView: View {
 public final class HaloEffectController {
     private var panel: PointerFXPanel?
     private let tracker = PointerTrackerModel()
-    private var monitors: [Any] = []
-    private var screenObservers: [NSObjectProtocol] = []
-    private var idleTimer: Timer?
-    private var clickResetTimer: Timer?
+    private let bag = ObserverBag()
+    private var idleTask: Task<Void, Never>?
+    private var clickResetTask: Task<Void, Never>?
     private var activeScreen: NSScreen?
 
     public private(set) var isRunning = false
 
     public init() {}
+
+    deinit {
+        idleTask?.cancel()
+        clickResetTask?.cancel()
+    }
 
     public func toggle() {
         isRunning ? stop() : start()
@@ -131,6 +182,8 @@ public final class HaloEffectController {
     public func start() {
         guard !isRunning else { return }
         isRunning = true
+        tracker.isIdleHidden = false
+        tracker.isClickActive = false
         let screen = NSScreen.screenContainingPointer ?? NSScreen.main
         activeScreen = screen
         let frame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -145,72 +198,54 @@ public final class HaloEffectController {
         self.panel = overlay
 
         updatePointer(from: NSEvent.mouseLocation)
-        installMonitors()
-        installScreenObservers()
+        installMonitorsAndObservers()
         scheduleIdleFade()
     }
 
     public func stop() {
         guard isRunning else { return }
         isRunning = false
-        removeMonitors()
-        removeScreenObservers()
-        idleTimer?.invalidate()
-        idleTimer = nil
-        clickResetTimer?.invalidate()
-        clickResetTimer = nil
+        bag.removeAll()
+        idleTask?.cancel()
+        idleTask = nil
+        clickResetTask?.cancel()
+        clickResetTask = nil
+        tracker.isIdleHidden = false
+        tracker.isClickActive = false
         panel?.orderOut(nil)
         panel = nil
     }
 
-    private func installMonitors() {
+    private func installMonitorsAndObservers() {
         let moveMask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: moveMask, handler: { [weak self] _ in
+        bag.addMonitor(NSEvent.addGlobalMonitorForEvents(matching: moveMask) { [weak self] _ in
             Task { @MainActor in self?.handlePointerMove() }
-        }) { monitors.append(m) }
-
-        if let m = NSEvent.addLocalMonitorForEvents(matching: moveMask, handler: { [weak self] ev in
+        })
+        bag.addMonitor(NSEvent.addLocalMonitorForEvents(matching: moveMask) { [weak self] ev in
             self?.handlePointerMove()
             return ev
-        }) { monitors.append(m) }
+        })
 
         let clickMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: clickMask, handler: { [weak self] _ in
+        bag.addMonitor(NSEvent.addGlobalMonitorForEvents(matching: clickMask) { [weak self] _ in
             Task { @MainActor in self?.handlePointerClick() }
-        }) { monitors.append(m) }
-
-        if let m = NSEvent.addLocalMonitorForEvents(matching: clickMask, handler: { [weak self] ev in
+        })
+        bag.addMonitor(NSEvent.addLocalMonitorForEvents(matching: clickMask) { [weak self] ev in
             self?.handlePointerClick()
             return ev
-        }) { monitors.append(m) }
-    }
+        })
 
-    private func removeMonitors() {
-        for m in monitors { NSEvent.removeMonitor(m) }
-        monitors.removeAll()
-    }
-
-    private func installScreenObservers() {
         let nc = NotificationCenter.default
         let wnc = NSWorkspace.shared.notificationCenter
-        screenObservers.append(
-            nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.realignPanelToPointerScreen() }
-            }
-        )
-        screenObservers.append(
-            wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.panel?.orderFrontRegardless() }
-            }
-        )
-    }
-
-    private func removeScreenObservers() {
-        for o in screenObservers {
-            NotificationCenter.default.removeObserver(o)
-            NSWorkspace.shared.notificationCenter.removeObserver(o)
-        }
-        screenObservers.removeAll()
+        bag.addObserver(nc, nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.realignPanelToPointerScreen() }
+        })
+        bag.addObserver(nc, nc.addObserver(forName: AirChalkEvents.pointerPrefsUpdated, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.scheduleIdleFade() }
+        })
+        bag.addObserver(wnc, wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.panel?.orderFrontRegardless() }
+        })
     }
 
     private func handlePointerMove() {
@@ -224,24 +259,26 @@ public final class HaloEffectController {
         updatePointer(from: NSEvent.mouseLocation)
         tracker.isClickActive = true
         tracker.clickPulseCount += 1
-        clickResetTimer?.invalidate()
-        clickResetTimer = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.tracker.isClickActive = false }
+        clickResetTask?.cancel()
+        clickResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(0.34))
+            guard !Task.isCancelled else { return }
+            self?.tracker.isClickActive = false
         }
         scheduleIdleFade()
     }
 
     private func scheduleIdleFade() {
-        idleTimer?.invalidate()
+        idleTask?.cancel()
         guard PointerPrefs.shared.fadeWhenIdle else {
             tracker.isIdleHidden = false
             return
         }
-        idleTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                if PointerPrefs.shared.fadeWhenIdle {
-                    self?.tracker.isIdleHidden = true
-                }
+        idleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            if PointerPrefs.shared.fadeWhenIdle {
+                self?.tracker.isIdleHidden = true
             }
         }
     }
@@ -252,9 +289,7 @@ public final class HaloEffectController {
             realignPanelToPointerScreen()
         }
         guard let frame = activeScreen?.frame ?? panel?.frame else { return }
-        let localX = globalPoint.x - frame.origin.x
-        let localY = frame.height - (globalPoint.y - frame.origin.y)
-        tracker.localPoint = CGPoint(x: localX, y: localY)
+        tracker.localPoint = PointerCoordinateMath.localPoint(global: globalPoint, in: frame)
     }
 
     private func realignPanelToPointerScreen() {
@@ -292,8 +327,7 @@ struct BeamOverlayView: View {
 public final class BeamEffectController {
     private var panel: PointerFXPanel?
     private let tracker = PointerTrackerModel()
-    private var monitors: [Any] = []
-    private var screenObservers: [NSObjectProtocol] = []
+    private let bag = ObserverBag()
     private var activeScreen: NSScreen?
 
     public private(set) var isRunning = false
@@ -321,49 +355,35 @@ public final class BeamEffectController {
         self.panel = overlay
 
         updatePointer(from: NSEvent.mouseLocation)
-        installMonitors()
-        installScreenObservers()
+        installMonitorsAndObservers()
     }
 
     public func stop() {
         guard isRunning else { return }
         isRunning = false
-        for m in monitors { NSEvent.removeMonitor(m) }
-        monitors.removeAll()
-        for o in screenObservers {
-            NotificationCenter.default.removeObserver(o)
-            NSWorkspace.shared.notificationCenter.removeObserver(o)
-        }
-        screenObservers.removeAll()
+        bag.removeAll()
         panel?.orderOut(nil)
         panel = nil
     }
 
-    private func installMonitors() {
+    private func installMonitorsAndObservers() {
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+        bag.addMonitor(NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
             Task { @MainActor in self?.updatePointer(from: NSEvent.mouseLocation) }
-        }) { monitors.append(m) }
-
-        if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] ev in
+        })
+        bag.addMonitor(NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] ev in
             self?.updatePointer(from: NSEvent.mouseLocation)
             return ev
-        }) { monitors.append(m) }
-    }
+        })
 
-    private func installScreenObservers() {
         let nc = NotificationCenter.default
         let wnc = NSWorkspace.shared.notificationCenter
-        screenObservers.append(
-            nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.realignPanel() }
-            }
-        )
-        screenObservers.append(
-            wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.panel?.orderFrontRegardless() }
-            }
-        )
+        bag.addObserver(nc, nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.realignPanel() }
+        })
+        bag.addObserver(wnc, wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.panel?.orderFrontRegardless() }
+        })
     }
 
     private func updatePointer(from globalPoint: CGPoint) {
@@ -372,9 +392,7 @@ public final class BeamEffectController {
             realignPanel()
         }
         guard let frame = activeScreen?.frame ?? panel?.frame else { return }
-        let localX = globalPoint.x - frame.origin.x
-        let localY = frame.height - (globalPoint.y - frame.origin.y)
-        tracker.localPoint = CGPoint(x: localX, y: localY)
+        tracker.localPoint = PointerCoordinateMath.localPoint(global: globalPoint, in: frame)
     }
 
     private func realignPanel() {
@@ -392,34 +410,43 @@ public final class LoupeCaptureStream: NSObject, ObservableObject {
     @Published public var frameImage: NSImage?
     @Published public var lastErrorMessage: String?
 
+    public var onCaptureError: ((String) -> Void)?
+
     private var stream: SCStream?
+    private var streamGeneration: UInt64 = 0
     private let sampleQueue = DispatchQueue(label: "com.airchalk.loupe.samples", qos: .userInteractive)
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    private var currentDisplayID: CGDirectDisplayID?
-    private var excludedWindowNumber: Int?
+    private nonisolated let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var pendingConfigTask: Task<Void, Never>?
 
     public override init() {
         super.init()
     }
 
-    public func start(display: NSScreen, excludingWindowNumber: Int?) async {
-        await stop()
+    public func start(display: NSScreen, excludingWindowNumbers: Set<Int>) async {
+        streamGeneration &+= 1
+        let myGen = streamGeneration
+        await stopInternal(bumpGeneration: false)
+
         guard let displayID = display.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
             lastErrorMessage = "Unable to resolve display identifier."
             return
         }
-        self.currentDisplayID = displayID
-        self.excludedWindowNumber = excludingWindowNumber
 
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard streamGeneration == myGen, !Task.isCancelled else { return }
             guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
                 lastErrorMessage = "Display not available for capture."
                 return
             }
+            let myPID = ProcessInfo.processInfo.processIdentifier
             let excluded = content.windows.filter { win in
-                if let num = excludingWindowNumber, Int(win.windowID) == num { return true }
+                if excludingWindowNumbers.contains(Int(win.windowID)) { return true }
+                // Exclude AirChalk's own pointer FX & banner panels (above .screenSaver) while keeping board strokes visible!
+                if win.owningApplication?.processID == myPID,
+                   win.windowLayer > Int(CGWindowLevelForKey(.screenSaverWindow)) {
+                    return true
+                }
                 return false
             }
             let filter = SCContentFilter(display: scDisplay, excludingWindows: excluded)
@@ -428,11 +455,18 @@ public final class LoupeCaptureStream: NSObject, ObservableObject {
             let scStream = SCStream(filter: filter, configuration: config, delegate: self)
             try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
             try await scStream.startCapture()
+
+            guard streamGeneration == myGen, !Task.isCancelled else {
+                try? await scStream.stopCapture()
+                return
+            }
             self.stream = scStream
             self.lastErrorMessage = nil
         } catch {
+            guard streamGeneration == myGen else { return }
             Log.capture.error("Loupe SCStream start failed: \(error.localizedDescription, privacy: .public)")
             self.lastErrorMessage = error.localizedDescription
+            self.onCaptureError?(L10n.text("snap.no_permission"))
         }
     }
 
@@ -446,6 +480,13 @@ public final class LoupeCaptureStream: NSObject, ObservableObject {
     }
 
     public func stop() async {
+        await stopInternal(bumpGeneration: true)
+    }
+
+    private func stopInternal(bumpGeneration: Bool) async {
+        if bumpGeneration {
+            streamGeneration &+= 1
+        }
         pendingConfigTask?.cancel()
         pendingConfigTask = nil
         if let active = stream {
@@ -503,13 +544,15 @@ extension LoupeCaptureStream: SCStreamOutput, SCStreamDelegate {
         let size = NSSize(width: cgImage.width, height: cgImage.height)
         let image = NSImage(cgImage: cgImage, size: size)
         Task { @MainActor [weak self] in
-            self?.frameImage = image
+            guard let self, self.stream === stream else { return }
+            self.frameImage = image
         }
     }
 
     nonisolated public func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor [weak self] in
-            self?.lastErrorMessage = error.localizedDescription
+            guard let self, self.stream === stream else { return }
+            self.lastErrorMessage = error.localizedDescription
         }
     }
 }
@@ -520,7 +563,13 @@ struct LoupeOverlayView: View {
     @ObservedObject var prefs = PointerPrefs.shared
 
     var body: some View {
-        ZStack {
+        let side = CGFloat(prefs.loupeDiameter)
+        let lensPos = PointerCoordinateMath.clampedLensCenter(
+            localPoint: tracker.localPoint,
+            diameter: side,
+            screenSize: tracker.screenSize
+        )
+        return ZStack {
             if prefs.loupeFullScreen {
                 if let img = capture.frameImage {
                     Image(nsImage: img)
@@ -533,22 +582,21 @@ struct LoupeOverlayView: View {
                     Color.black.opacity(0.45)
                         .overlay(
                             DynamicLensShape(prefs.loupeGeometry)
-                                .frame(width: CGFloat(prefs.loupeDiameter), height: CGFloat(prefs.loupeDiameter))
-                                .position(x: tracker.localPoint.x, y: tracker.localPoint.y)
+                                .frame(width: side, height: side)
+                                .position(x: lensPos.x, y: lensPos.y)
                                 .blendMode(.destinationOut)
                         )
                         .compositingGroup()
                 }
-                loupeLens
-                    .position(x: tracker.localPoint.x, y: tracker.localPoint.y)
+                loupeLens(side: side)
+                    .position(x: lensPos.x, y: lensPos.y)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
     }
 
-    private var loupeLens: some View {
-        let side = CGFloat(prefs.loupeDiameter)
+    private func loupeLens(side: CGFloat) -> some View {
         let shape = DynamicLensShape(prefs.loupeGeometry)
         return ZStack {
             if let img = capture.frameImage {
@@ -572,16 +620,24 @@ struct LoupeOverlayView: View {
 
 @MainActor
 public final class LoupeEffectController {
+    public var onPermissionError: ((String) -> Void)? {
+        didSet { capture.onCaptureError = onPermissionError }
+    }
+
     private var panel: PointerFXPanel?
     private let tracker = PointerTrackerModel()
     private let capture = LoupeCaptureStream()
-    private var monitors: [Any] = []
-    private var observers: [NSObjectProtocol] = []
+    private let bag = ObserverBag()
+    private var startTask: Task<Void, Never>?
     private var activeScreen: NSScreen?
 
     public private(set) var isRunning = false
 
     public init() {}
+
+    deinit {
+        startTask?.cancel()
+    }
 
     public func toggle() {
         isRunning ? stop() : start()
@@ -604,13 +660,13 @@ public final class LoupeEffectController {
         self.panel = overlay
 
         updatePointer(from: NSEvent.mouseLocation)
-        installMonitors()
-        installObservers()
+        installMonitorsAndObservers()
 
         if let screen {
             let winNum = overlay.windowNumber
-            Task {
-                await capture.start(display: screen, excludingWindowNumber: winNum)
+            startTask?.cancel()
+            startTask = Task { @MainActor [weak self] in
+                await self?.capture.start(display: screen, excludingWindowNumbers: [winNum])
             }
         }
     }
@@ -618,51 +674,39 @@ public final class LoupeEffectController {
     public func stop() {
         guard isRunning else { return }
         isRunning = false
-        for m in monitors { NSEvent.removeMonitor(m) }
-        monitors.removeAll()
-        for o in observers {
-            NotificationCenter.default.removeObserver(o)
-            NSWorkspace.shared.notificationCenter.removeObserver(o)
-        }
-        observers.removeAll()
+        startTask?.cancel()
+        startTask = nil
+        bag.removeAll()
         panel?.orderOut(nil)
         panel = nil
-        Task { await capture.stop() }
+        let cap = capture
+        Task { await cap.stop() }
     }
 
-    private func installMonitors() {
+    private func installMonitorsAndObservers() {
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+        bag.addMonitor(NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
             Task { @MainActor in self?.updatePointer(from: NSEvent.mouseLocation) }
-        }) { monitors.append(m) }
-
-        if let m = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] ev in
+        })
+        bag.addMonitor(NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] ev in
             self?.updatePointer(from: NSEvent.mouseLocation)
             return ev
-        }) { monitors.append(m) }
-    }
+        })
 
-    private func installObservers() {
         let nc = NotificationCenter.default
         let wnc = NSWorkspace.shared.notificationCenter
-        observers.append(
-            nc.addObserver(forName: AirChalkEvents.pointerPrefsUpdated, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, let screen = self.activeScreen else { return }
-                    self.capture.updateViewport(display: screen, pointerGlobal: NSEvent.mouseLocation)
-                }
+        bag.addObserver(nc, nc.addObserver(forName: AirChalkEvents.pointerPrefsUpdated, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let screen = self.activeScreen else { return }
+                self.capture.updateViewport(display: screen, pointerGlobal: NSEvent.mouseLocation)
             }
-        )
-        observers.append(
-            nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.switchToPointerScreen() }
-            }
-        )
-        observers.append(
-            wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.panel?.orderFrontRegardless() }
-            }
-        )
+        })
+        bag.addObserver(nc, nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.switchToPointerScreen() }
+        })
+        bag.addObserver(wnc, wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.panel?.orderFrontRegardless() }
+        })
     }
 
     private func updatePointer(from globalPoint: CGPoint) {
@@ -671,10 +715,7 @@ public final class LoupeEffectController {
             switchToPointerScreen()
         }
         guard let screen = activeScreen ?? NSScreen.screenContainingPointer else { return }
-        let frame = screen.frame
-        let localX = globalPoint.x - frame.origin.x
-        let localY = frame.height - (globalPoint.y - frame.origin.y)
-        tracker.localPoint = CGPoint(x: localX, y: localY)
+        tracker.localPoint = PointerCoordinateMath.localPoint(global: globalPoint, in: screen.frame)
         capture.updateViewport(display: screen, pointerGlobal: globalPoint)
     }
 
@@ -684,8 +725,9 @@ public final class LoupeEffectController {
         tracker.screenSize = screen.frame.size
         panel.orderFrontRegardless()
         let winNum = panel.windowNumber
-        Task {
-            await capture.start(display: screen, excludingWindowNumber: winNum)
+        startTask?.cancel()
+        startTask = Task { @MainActor [weak self] in
+            await self?.capture.start(display: screen, excludingWindowNumbers: [winNum])
         }
     }
 }

@@ -6,6 +6,7 @@ public final class ChalkBoardController: NSViewController {
     public var onRequestStop: (() -> Void)?
     public var onRequestSaveSnapshot: ((NSScreen) -> Void)?
     public var onRequestCopySnapshot: ((NSScreen) -> Void)?
+    public var onRequestToggleControls: (() -> Void)?
     public var onRequestToggleCheatsheet: (() -> Void)?
     public var onShowStatusBanner: ((String) -> Void)?
 
@@ -18,6 +19,7 @@ public final class ChalkBoardController: NSViewController {
 
     private var activeTool: ChalkTool = .freehand
     private var previousDrawingTool: ChalkTool = .freehand
+    private var selectedSwatchIndex: Int = 0
     private var activeColor: NSColor
     private var gradientEnabled = false
     private var highlighterEnabled = false
@@ -35,14 +37,15 @@ public final class ChalkBoardController: NSViewController {
 
     private let paletteDock = FloatingPaletteView(frame: .zero)
     private let cursorBadge = CursorToolBadgeView(frame: .zero)
-    // Strokes live in their own layer-hosting subview so AppKit subview ordering (blur, notes, dock) stays predictable.
+    // Dedicated layer-hosting subviews keep blur, strokes, notes, selection boxes, dock, and cursor badge deterministically ordered.
     private let strokeHost = NSView()
+    private let selectionOverlayHost = NSView()
     private var trackingArea: NSTrackingArea?
 
     private var localKeyMonitor: Any?
     private var localFlagsMonitor: Any?
     private var globalFlagsMonitor: Any?
-    private var paletteObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
 
     public init(
         boardPrefs: BoardPrefs? = nil,
@@ -67,9 +70,12 @@ public final class ChalkBoardController: NSViewController {
     required init?(coder: NSCoder) { fatalError("Unsupported") }
 
     deinit {
-        if let obs = paletteObserver {
+        for obs in observers {
             NotificationCenter.default.removeObserver(obs)
         }
+        if let m = localKeyMonitor { NSEvent.removeMonitor(m) }
+        if let m = localFlagsMonitor { NSEvent.removeMonitor(m) }
+        if let m = globalFlagsMonitor { NSEvent.removeMonitor(m) }
     }
 
     // MARK: - View & Session Lifecycle
@@ -78,10 +84,17 @@ public final class ChalkBoardController: NSViewController {
         let canvas = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.clear.cgColor
+
         strokeHost.frame = canvas.bounds
         strokeHost.autoresizingMask = [.width, .height]
         strokeHost.wantsLayer = true
         canvas.addSubview(strokeHost)
+
+        selectionOverlayHost.frame = canvas.bounds
+        selectionOverlayHost.autoresizingMask = [.width, .height]
+        selectionOverlayHost.wantsLayer = true
+        canvas.addSubview(selectionOverlayHost)
+
         self.view = canvas
     }
 
@@ -93,8 +106,17 @@ public final class ChalkBoardController: NSViewController {
         store.noteEventWirer = { [weak self] editor in
             self?.wireNoteCallbacks(editor)
         }
-        selection.overlayView = view
+        store.onItemRemoved = { [weak self] item in
+            self?.selection.deselect(item)
+        }
+        selection.overlayView = selectionOverlayHost
         observeSettings()
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        store.resizeLayerFrames(to: view.bounds)
+        selection.refreshHighlights()
     }
 
     private func setupPaletteDock() {
@@ -105,9 +127,12 @@ public final class ChalkBoardController: NSViewController {
         paletteDock.onToggleHighlighter = { [weak self] in self?.perform(.toggleHighlighter) }
         paletteDock.onCycleBackdrop = { [weak self] in self?.perform(.toggleWhiteboard) }
         paletteDock.onUndo = { [weak self] in self?.perform(.undo) }
+        paletteDock.onRedo = { [weak self] in self?.perform(.redo) }
         paletteDock.onSnapshot = { [weak self] in self?.perform(.saveSnapshot) }
         paletteDock.onErase = { [weak self] in self?.eraseSelectionOrAll() }
         paletteDock.onClose = { [weak self] in self?.onRequestStop?() }
+        paletteDock.refreshSwatches(using: boardPrefs)
+        paletteDock.refreshTooltips(using: hotkeyRegistry)
         view.addSubview(paletteDock)
         syncPaletteVisualState()
     }
@@ -115,6 +140,7 @@ public final class ChalkBoardController: NSViewController {
     private func syncPaletteVisualState() {
         paletteDock.updateSelection(
             tool: activeTool,
+            selectedSwatchIndex: selectedSwatchIndex,
             gradientActive: gradientEnabled,
             highlighterActive: highlighterEnabled,
             backdropActive: backdropMode != .transparent
@@ -126,7 +152,7 @@ public final class ChalkBoardController: NSViewController {
         let current = boardPrefs.strokeWidth
         let next = presets.first(where: { $0 > current + 0.5 }) ?? presets[0]
         boardPrefs.strokeWidth = next
-        onShowStatusBanner?("\(L10n.text("set.line_weight")): \(Int(next)) pt")
+        onShowStatusBanner?(String(format: L10n.text("banner.weight"), Int(next)))
     }
 
     private func setupCursorBadge() {
@@ -136,39 +162,97 @@ public final class ChalkBoardController: NSViewController {
     }
 
     private func observeSettings() {
-        paletteObserver = NotificationCenter.default.addObserver(
-            forName: AirChalkEvents.paletteUpdated,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.paletteDock.refreshSwatches()
+        let nc = NotificationCenter.default
+        observers.append(
+            nc.addObserver(forName: AirChalkEvents.paletteUpdated, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.paletteDock.refreshSwatches(using: self.boardPrefs)
+                    if !self.gradientEnabled {
+                        self.activeColor = self.boardPrefs.swatchColor(at: self.selectedSwatchIndex)
+                        self.cursorBadge.update(tool: self.activeTool, color: self.activeColor, isGradient: false)
+                    }
+                }
             }
+        )
+        observers.append(
+            nc.addObserver(forName: AirChalkEvents.boardPrefsUpdated, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.applyLiveBoardPreferences()
+                }
+            }
+        )
+        observers.append(
+            nc.addObserver(forName: AirChalkEvents.hotkeysUpdated, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.paletteDock.refreshTooltips(using: self.hotkeyRegistry)
+                }
+            }
+        )
+        observers.append(
+            nc.addObserver(forName: AirChalkEvents.appChromeUpdated, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.paletteDock.refreshTooltips(using: self.hotkeyRegistry)
+                }
+            }
+        )
+    }
+
+    private func applyLiveBoardPreferences() {
+        cursorBadge.isHidden = !boardPrefs.showCursorBadge || (view.window?.ignoresMouseEvents ?? false)
+        if backdropMode == .whiteboard {
+            view.layer?.backgroundColor = boardPrefs.backdropColor.nsColor.withAlphaComponent(1.0).cgColor
         }
+        for editor in store.noteEditors {
+            editor.applyStyle()
+            editor.resizeToFitContent()
+        }
+        selection.refreshHighlights()
     }
 
     public func prepareSession(showControls: Bool) {
+        cancelOrFinishActiveInteraction()
+        touchDrawEnabled = false
         if !boardPrefs.preserveCanvasBetweenSessions {
             clearCanvasImmediate()
+            applyBackdropMode(.transparent, announce: false)
         }
+        paletteDock.refreshSwatches(using: boardPrefs)
+        paletteDock.refreshTooltips(using: hotkeyRegistry)
         paletteDock.isHidden = !showControls
         recenterPaletteDock()
         installTrackingArea()
         installInputMonitors()
         syncPassthroughState(for: NSEvent.modifierFlags)
-        cursorBadge.isHidden = !boardPrefs.showCursorBadge
+        cursorBadge.isHidden = !boardPrefs.showCursorBadge || (view.window?.ignoresMouseEvents ?? false)
         cursorBadge.update(tool: activeTool, color: activeColor, isGradient: gradientEnabled)
     }
 
     public func teardownSession() {
+        cancelOrFinishActiveInteraction()
+        touchDrawEnabled = false
         removeInputMonitors()
         selection.exitSelectionMode()
         finishActiveNoteEditing()
+        view.window?.undoManager?.removeAllActions()
+        if !boardPrefs.preserveCanvasBetweenSessions {
+            clearCanvasImmediate()
+            applyBackdropMode(.transparent, announce: false)
+        }
+    }
+
+    private func cancelOrFinishActiveInteraction() {
+        if activeShapeLayer != nil {
+            finishStroke(at: dragOrigin)
+        }
+        selection.cancelOrCommitActiveDrag()
     }
 
     public func recenterPaletteDock() {
         let size = paletteDock.frame.size
-        let x = max(12, (view.bounds.width - size.width) / 2.0)
+        let x = max(8, (view.bounds.width - size.width) / 2.0)
         var y: CGFloat = 44
         if let screen = view.window?.screen ?? NSScreen.screenContainingPointer {
             let bottomInset = max(0, screen.visibleFrame.minY - screen.frame.minY)
@@ -198,6 +282,7 @@ public final class ChalkBoardController: NSViewController {
         removeInputMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            guard self.shouldReceiveLocalKeyEvent() else { return event }
             if self.handleKeyDown(event) { return nil }
             return event
         }
@@ -210,6 +295,24 @@ public final class ChalkBoardController: NSViewController {
                 self?.handleModifierChange(event.modifierFlags)
             }
         }
+    }
+
+    private func shouldReceiveLocalKeyEvent() -> Bool {
+        // Never hijack keys while a modal dialog (NSOpenPanel/NSAlert) or non-board window (Settings/Cheatsheet) is key.
+        guard NSApp.modalWindow == nil else { return false }
+        if let keyWin = NSApp.keyWindow, !(keyWin is ChalkBoardPanel) {
+            return false
+        }
+        // If any display's ChalkBoardPanel is currently editing a ChalkNoteEditor, only that panel's controller handles Esc.
+        let anyNoteEditingWindow = NSApp.windows.first { ($0 as? ChalkBoardPanel)?.firstResponder is ChalkNoteEditor }
+        if let noteWin = anyNoteEditingWindow {
+            return view.window === noteWin
+        }
+        guard let myWin = view.window else { return true }
+        if myWin.isKeyWindow { return true }
+        if myWin.screen == NSScreen.screenContainingPointer { return true }
+        let visibleBoards = NSApp.windows.filter { ($0 is ChalkBoardPanel) && $0.isVisible }
+        return visibleBoards.count <= 1
     }
 
     private func removeInputMonitors() {
@@ -251,14 +354,21 @@ public final class ChalkBoardController: NSViewController {
     private func applyMousePassthrough(_ ignore: Bool) {
         guard let window = view.window else { return }
         guard window.ignoresMouseEvents != ignore else { return }
+        if ignore {
+            cancelOrFinishActiveInteraction()
+            finishActiveNoteEditing()
+        }
         window.ignoresMouseEvents = ignore
         if ignore {
             window.makeFirstResponder(nil)
             window.resignKey()
             cursorBadge.isHidden = true
         } else {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            let isPointerScreen = (window.screen == NSScreen.screenContainingPointer) || NSScreen.screens.count <= 1
+            if isPointerScreen {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
             cursorBadge.isHidden = !boardPrefs.showCursorBadge
         }
     }
@@ -307,20 +417,23 @@ public final class ChalkBoardController: NSViewController {
             }
         }
 
-        // Configurable modifier + digits 1...9 sets line weight directly
-        if event.modifierFlags.contains(boardPrefs.lineWeightDigitModifier.eventFlag),
-           let chars = event.charactersIgnoringModifiers,
-           let digit = Int(chars), (1...9).contains(digit) {
-            boardPrefs.strokeWidth = Double(digit * 3)
-            onShowStatusBanner?(String(format: L10n.text("banner.weight_digit"), digit))
+        if let action = hotkeyRegistry.matchBoardAction(for: event) {
+            perform(action)
             return true
         }
 
-        guard let action = hotkeyRegistry.matchBoardAction(for: event) else {
-            return false
+        // Exact modifier + digits 1...9 sets line weight directly (checked after custom board shortcuts)
+        let activeMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if activeMods == boardPrefs.lineWeightDigitModifier.eventFlag,
+           let chars = event.charactersIgnoringModifiers,
+           let digit = Int(chars), (1...9).contains(digit) {
+            let width = Double(digit * 3)
+            boardPrefs.strokeWidth = width
+            onShowStatusBanner?(String(format: L10n.text("banner.weight_digit"), Int(width)))
+            return true
         }
-        perform(action)
-        return true
+
+        return false
     }
 
     public var currentTool: ChalkTool { activeTool }
@@ -359,11 +472,13 @@ public final class ChalkBoardController: NSViewController {
             syncPaletteVisualState()
             onShowStatusBanner?(highlighterEnabled ? L10n.text("banner.highlighter_on") : L10n.text("banner.highlighter_off"))
         case .toggleWhiteboard:
-            applyBackdropMode(backdropMode.next)
+            applyBackdropMode(backdropMode.next, announce: true)
         case .toggleTouchDraw:
             touchDrawEnabled.toggle()
             if !touchDrawEnabled, let lastPt = view.window?.mouseLocationOutsideOfEventStream {
                 finishStroke(at: view.convert(lastPt, from: nil))
+            } else if !touchDrawEnabled {
+                cancelOrFinishActiveInteraction()
             }
             onShowStatusBanner?(touchDrawEnabled ? L10n.text("banner.touch_on") : L10n.text("banner.touch_off"))
         case .increaseStroke:
@@ -375,9 +490,11 @@ public final class ChalkBoardController: NSViewController {
         case .eraseAll:
             eraseSelectionOrAll()
         case .undo:
+            cancelOrFinishActiveInteraction()
             store.undoManager.undo()
             selection.refreshHighlights()
         case .redo:
+            cancelOrFinishActiveInteraction()
             store.undoManager.redo()
             selection.refreshHighlights()
         case .copySelection:
@@ -396,13 +513,17 @@ public final class ChalkBoardController: NSViewController {
                 onRequestCopySnapshot?(screen)
             }
         case .toggleControls:
-            setControlsVisible(paletteDock.isHidden)
+            if let onRequestToggleControls {
+                onRequestToggleControls()
+            } else {
+                setControlsVisible(paletteDock.isHidden)
+            }
         case .toggleCheatsheet:
             onRequestToggleCheatsheet?()
         }
     }
 
-    private func applyBackdropMode(_ mode: CanvasBackdropMode) {
+    private func applyBackdropMode(_ mode: CanvasBackdropMode, announce: Bool) {
         backdropMode = mode
         frostedBackdropView?.removeFromSuperview()
         frostedBackdropView = nil
@@ -410,13 +531,13 @@ public final class ChalkBoardController: NSViewController {
         switch mode {
         case .transparent:
             view.layer?.backgroundColor = NSColor.clear.cgColor
-            onShowStatusBanner?(L10n.text("banner.backdrop_off"))
+            if announce { onShowStatusBanner?(L10n.text("banner.backdrop_off")) }
         case .whiteboard:
             view.layer?.backgroundColor = boardPrefs.backdropColor.nsColor.withAlphaComponent(1.0).cgColor
-            onShowStatusBanner?(L10n.text("banner.backdrop_whiteboard"))
+            if announce { onShowStatusBanner?(L10n.text("banner.backdrop_whiteboard")) }
         case .blackboard:
             view.layer?.backgroundColor = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0).cgColor
-            onShowStatusBanner?(L10n.text("banner.backdrop_blackboard"))
+            if announce { onShowStatusBanner?(L10n.text("banner.backdrop_blackboard")) }
         case .frosted:
             view.layer?.backgroundColor = NSColor.clear.cgColor
             let fx = NSVisualEffectView(frame: view.bounds)
@@ -426,27 +547,42 @@ public final class ChalkBoardController: NSViewController {
             fx.state = .active
             view.addSubview(fx, positioned: .below, relativeTo: strokeHost)
             frostedBackdropView = fx
-            onShowStatusBanner?(L10n.text("banner.backdrop_frosted"))
+            if announce { onShowStatusBanner?(L10n.text("banner.backdrop_frosted")) }
         }
         syncPaletteVisualState()
     }
 
     private func selectTool(_ tool: ChalkTool) {
-        if tool != .note { previousDrawingTool = tool }
+        cancelOrFinishActiveInteraction()
+        if tool != .note {
+            finishActiveNoteEditing()
+            previousDrawingTool = tool
+        }
         activeTool = tool
         syncPaletteVisualState()
         cursorBadge.update(tool: tool, color: activeColor, isGradient: gradientEnabled)
     }
 
     private func selectSwatch(index: Int) {
+        selectedSwatchIndex = index
         gradientEnabled = false
         activeColor = boardPrefs.swatchColor(at: index)
+        if let activeEditor = view.window?.firstResponder as? ChalkNoteEditor {
+            activeEditor.useRandomGradientText = false
+            activeEditor.noteColor = activeColor
+            activeEditor.applyStyle()
+        }
         syncPaletteVisualState()
         cursorBadge.update(tool: activeTool, color: activeColor, isGradient: false)
     }
 
     private func toggleGradient() {
         gradientEnabled.toggle()
+        if let activeEditor = view.window?.firstResponder as? ChalkNoteEditor {
+            activeEditor.useRandomGradientText = gradientEnabled
+            if !gradientEnabled { activeEditor.noteColor = activeColor }
+            activeEditor.applyStyle()
+        }
         syncPaletteVisualState()
         cursorBadge.update(tool: activeTool, color: activeColor, isGradient: gradientEnabled)
     }
@@ -455,13 +591,18 @@ public final class ChalkBoardController: NSViewController {
 
     public override func mouseMoved(with event: NSEvent) {
         let pt = view.convert(event.locationInWindow, from: nil)
-        if boardPrefs.showCursorBadge && !paletteDock.frame.contains(pt) {
+        let overPalette = !paletteDock.isHidden && paletteDock.frame.contains(pt)
+        if boardPrefs.showCursorBadge && !overPalette && !(view.window?.ignoresMouseEvents ?? false) {
             cursorBadge.isHidden = false
             cursorBadge.setFrameOrigin(CGPoint(x: pt.x + 14, y: pt.y - 38))
         } else {
             cursorBadge.isHidden = true
         }
         if touchDrawEnabled && activeTool != .note && activeTool != .stamp {
+            if overPalette {
+                if activeShapeLayer != nil { finishStroke(at: pt) }
+                return
+            }
             if activeShapeLayer == nil {
                 beginStroke(at: pt, modifiers: event.modifierFlags)
             } else {
@@ -649,17 +790,23 @@ public final class ChalkBoardController: NSViewController {
             self.selectTool(self.previousDrawingTool)
         }
         editor.onRequestReedit = { [weak self] targetEditor in
-            self?.finishActiveNoteEditing()
+            guard let self else { return }
+            self.store.cancelAutoFade(for: targetEditor)
+            self.finishActiveNoteEditing()
             targetEditor.isEditingLocked = false
-            self?.view.window?.makeFirstResponder(targetEditor)
+            self.view.window?.makeFirstResponder(targetEditor)
+        }
+        editor.onBoundsChanged = { [weak self] in
+            self?.selection.refreshHighlights()
         }
     }
 
     private func spawnNoteEditor(at point: CGPoint) {
         finishActiveNoteEditing()
-        let maxW = max(240, view.bounds.width - point.x - 24)
+        let clampedX = min(max(12, point.x), max(12, view.bounds.width - 252))
+        let maxW = max(240, view.bounds.width - clampedX - 20)
         let editor = ChalkNoteEditor(
-            origin: point,
+            origin: CGPoint(x: clampedX, y: point.y),
             fontSize: CGFloat(boardPrefs.noteFontSize),
             color: activeColor,
             randomColor: gradientEnabled,
@@ -667,18 +814,20 @@ public final class ChalkBoardController: NSViewController {
             showHint: boardPrefs.showNoteHint
         )
         store.addNote(editor)
+        editor.resizeToFitContent()
         view.window?.makeFirstResponder(editor)
     }
 
     public func finishActiveNoteEditing() {
         let activeEditor = view.window?.firstResponder as? ChalkNoteEditor
         view.window?.makeFirstResponder(nil)
-        store.pruneEmptyNotes()
+        store.finalizeEditedNotes()
         for editor in store.noteEditors {
             editor.setSelectedRange(NSRange(location: editor.string.count, length: 0))
             editor.isEditingLocked = true
         }
         if let committed = activeEditor,
+           store.noteEditors.contains(where: { $0 === committed }),
            !committed.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            boardPrefs.autoFadeEnabled {
             store.scheduleAutoFade(note: committed, delaySeconds: boardPrefs.autoFadeSeconds)
@@ -700,6 +849,7 @@ public final class ChalkBoardController: NSViewController {
     }
 
     private func eraseSelectionOrAll() {
+        cancelOrFinishActiveInteraction()
         if selection.hasSelection {
             let items = selection.consumeSelectedItemsForRemoval()
             store.removeItems(items)
@@ -709,6 +859,7 @@ public final class ChalkBoardController: NSViewController {
     }
 
     public func clearCanvasImmediate() {
+        cancelOrFinishActiveInteraction()
         selection.clearSelection()
         store.clearAll()
     }

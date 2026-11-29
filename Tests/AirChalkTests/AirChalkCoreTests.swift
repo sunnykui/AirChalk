@@ -8,7 +8,7 @@ import SwiftUI
 import Testing
 @testable import AirChalkCore
 
-@Suite("AirChalk Exhaustive Feature Test Suite")
+@Suite("AirChalk Exhaustive Feature Test Suite", .serialized)
 struct AirChalkCoreTests {
 
     // MARK: - 1. Stroke Smoothing & Geometry Engine
@@ -142,7 +142,14 @@ struct AirChalkCoreTests {
     @Test("ChalkBoardController handles swatches, toggles, line weight, and status banners")
     @MainActor
     func chalkBoardSwatchesTogglesAndLineWeight() {
-        let controller = ChalkBoardController()
+        let suiteName = "com.airchalk.tests.swatches.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let boardPrefs = BoardPrefs(defaults: defaults)
+        let generalPrefs = GeneralPrefs(defaults: defaults)
+        let hotkeys = HotkeyRegistry(defaults: defaults)
+
+        let controller = ChalkBoardController(boardPrefs: boardPrefs, generalPrefs: generalPrefs, hotkeyRegistry: hotkeys)
         controller.loadView()
         controller.viewDidLoad()
 
@@ -167,13 +174,11 @@ struct AirChalkCoreTests {
         controller.performAction(.toggleTouchDraw)
         #expect(controller.isTouchDrawEnabled == false)
 
-        let originalWidth = BoardPrefs.shared.strokeWidth
-        defer { BoardPrefs.shared.strokeWidth = originalWidth }
-        BoardPrefs.shared.strokeWidth = 10
+        boardPrefs.strokeWidth = 10
         controller.performAction(.increaseStroke)
-        #expect(BoardPrefs.shared.strokeWidth == 12)
+        #expect(boardPrefs.strokeWidth == 12)
         controller.performAction(.decreaseStroke)
-        #expect(BoardPrefs.shared.strokeWidth == 10)
+        #expect(boardPrefs.strokeWidth == 10)
 
         #expect(banners.count >= 4)
     }
@@ -532,7 +537,7 @@ struct AirChalkCoreTests {
         #expect(coordinator.isBoardActive == false)
         #expect(coordinator.activeBoardCount == 0)
 
-        coordinator.handleGlobalAction(.toggleBoard)
+        coordinator.toggleBoard(showControls: true, activateApp: false)
         #expect(coordinator.isBoardActive == true)
         #expect(coordinator.controlsVisible == true)
         #expect(coordinator.activeBoardCount >= 1)
@@ -543,15 +548,18 @@ struct AirChalkCoreTests {
         coordinator.handleGlobalAction(.toggleHalo)
         #expect(coordinator.isHaloActive == true)
 
-        let beforeSize = PointerPrefs.shared.haloDiameter
-        defer { PointerPrefs.shared.haloDiameter = beforeSize }
-        coordinator.handleGlobalAction(.enlargePointerFX)
-        #expect(PointerPrefs.shared.haloDiameter >= beforeSize)
+        let suiteName = "com.airchalk.tests.coord.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let isolatedPointerPrefs = PointerPrefs(defaults: defaults)
+        let beforeSize = isolatedPointerPrefs.haloDiameter
+        coordinator.adjustActivePointerSize(delta: 20, prefs: isolatedPointerPrefs, showBanner: false)
+        #expect(isolatedPointerPrefs.haloDiameter == beforeSize + 20)
 
         coordinator.handleGlobalAction(.toggleHalo)
         #expect(coordinator.isHaloActive == false)
 
-        coordinator.handleGlobalAction(.toggleBoard)
+        coordinator.toggleBoard(showControls: true, activateApp: false)
         #expect(coordinator.isBoardActive == false)
         #expect(coordinator.activeBoardCount == 0)
 
@@ -710,11 +718,18 @@ struct AirChalkCoreTests {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let prevSound = GeneralPrefs.shared.playCaptureSound
-        GeneralPrefs.shared.playCaptureSound = false
-        defer { GeneralPrefs.shared.playCaptureSound = prevSound }
+        let suiteName = "com.airchalk.tests.snap.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let isolatedGeneral = GeneralPrefs(defaults: defaults)
+        isolatedGeneral.playCaptureSound = false
 
-        let snapper = ScreenSnapper()
+        let testPasteboard = NSPasteboard.withUniqueName()
+        defer { testPasteboard.releaseGlobally() }
+
+        let snapper = ScreenSnapper(prefs: isolatedGeneral)
+        snapper.pasteboard = testPasteboard
+        #expect(snapper.resolveSaveDirectory() != nil)
         snapper.folderResolver = { tempDir }
         snapper.imageProvider = { _ in
             let cs = CGColorSpaceCreateDeviceRGB()
@@ -930,5 +945,59 @@ struct AirChalkCoreTests {
         controller.performAction(.increaseStroke)
         #expect(customBoardPrefs.strokeWidth == 16.0)
         #expect(BoardPrefs.shared.strokeWidth == globalBefore)
+    }
+
+    @Test("Adversarial regressions: global hotkey modifier guard, URL host guard, selection prune on undo, zero-move undo skip, and lens clamping")
+    @MainActor
+    func adversarialAuditRegressionSuite() {
+        let suiteName = "com.airchalk.test.adv.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Bare keys cannot be registered as OS-wide Carbon global shortcuts; copySnapshot defaults to ⇧⌘C
+        let registry = HotkeyRegistry(defaults: defaults)
+        #expect(BoardAction.copySnapshot.defaultCombo == KeyCombo(keyCode: 8, carbonModifiers: UInt32(cmdKey | shiftKey)))
+        #expect(registry.setGlobalBinding(KeyCombo(keyCode: 49, carbonModifiers: 0), for: .toggleBoardQuiet) == .requiresModifier)
+        #expect(registry.setGlobalBinding(KeyCombo(keyCode: 122, carbonModifiers: 0), for: .toggleBoardQuiet) == .assigned) // F1 allowed
+
+        // 2. UpdateChecker rejects non-https or non-GitHub release URLs
+        let unsafeScheme = Data(#"{"tag_name":"v2.0.0","html_url":"file:///Applications/Calculator.app"}"#.utf8)
+        if case .failed = UpdateChecker.evaluateReleaseData(unsafeScheme, currentVersion: "1.0.0") {} else {
+            Issue.record("Expected UpdateChecker to reject file:// URL")
+        }
+        let unsafeHost = Data(#"{"tag_name":"v2.0.0","html_url":"https://evil.example.com/AirChalk.dmg"}"#.utf8)
+        if case .failed = UpdateChecker.evaluateReleaseData(unsafeHost, currentVersion: "1.0.0") {} else {
+            Issue.record("Expected UpdateChecker to reject untrusted host")
+        }
+
+        // 3. Undoing a selected stroke prunes it from selection, and 0-pt click does not push a no-op undo
+        let boardPrefs = BoardPrefs(defaults: defaults)
+        let generalPrefs = GeneralPrefs(defaults: defaults)
+        let controller = ChalkBoardController(boardPrefs: boardPrefs, generalPrefs: generalPrefs, hotkeyRegistry: registry)
+        controller.loadView()
+        controller.viewDidLoad()
+
+        controller.performAction(.toolRectangle)
+        controller.beginStroke(at: CGPoint(x: 100, y: 100))
+        controller.continueStroke(at: CGPoint(x: 200, y: 200))
+        controller.finishStroke(at: CGPoint(x: 200, y: 200))
+        #expect(controller.strokeCount == 1)
+
+        // Click-select with zero drag movement -> single undo must remove the stroke itself (not a 0-pt move!)
+        controller.selection.handleMouseDown(at: CGPoint(x: 100, y: 150), shiftHeld: false)
+        controller.selection.handleMouseUp(at: CGPoint(x: 100, y: 150), commandHeld: false)
+        #expect(controller.selectedCount == 1)
+
+        controller.performAction(.undo)
+        #expect(controller.strokeCount == 0)
+        #expect(controller.selectedCount == 0)
+
+        // 4. Windowed loupe lens center clamps within screen edges so top menu bar stays visible
+        let clampedTop = PointerCoordinateMath.clampedLensCenter(
+            localPoint: CGPoint(x: 400, y: 12),
+            diameter: 260,
+            screenSize: CGSize(width: 1440, height: 900)
+        )
+        #expect(clampedTop.y == 130)
     }
 }

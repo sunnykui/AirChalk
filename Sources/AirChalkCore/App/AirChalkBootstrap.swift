@@ -6,6 +6,12 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
     private let coordinator = StageCoordinator.shared
     private var chromeObserver: NSObjectProtocol?
 
+    deinit {
+        if let obs = chromeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
     public func applicationDidFinishLaunching(_ notification: Notification) {
         coordinator.onStateChanged = { [weak self] in
             self?.rebuildStatusMenu()
@@ -15,13 +21,21 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.applyAppChrome() }
+            Task { @MainActor in
+                self?.applyMainMenu()
+                self?.applyAppChrome()
+                self?.coordinator.refreshLocalizedWindowTitles()
+            }
         }
 
         applyMainMenu()
         applyAppChrome()
         coordinator.startServices()
         Log.app.info("AirChalk launched.")
+    }
+
+    public func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        buildActionMenu(includeQuit: false)
     }
 
     private func applyMainMenu() {
@@ -40,16 +54,12 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(appMenuItem)
 
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowMenu = NSMenu(title: L10n.text("menu.window"))
+        windowMenu.addItem(withTitle: L10n.text("menu.close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
         NSApp.mainMenu = mainMenu
-    }
-
-    public func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        buildActionMenu(includeQuit: false)
     }
 
     private func applyAppChrome() {
@@ -180,9 +190,13 @@ public final class AirChalkAppDelegate: NSObject, NSApplicationDelegate {
 
 public enum AirChalkBootstrap {
     @MainActor
+    private static var retainedDelegate: AirChalkAppDelegate?
+
+    @MainActor
     public static func launch() {
         let app = NSApplication.shared
         let delegate = AirChalkAppDelegate()
+        retainedDelegate = delegate
         app.delegate = delegate
         app.run()
     }

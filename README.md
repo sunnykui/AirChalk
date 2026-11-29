@@ -120,7 +120,7 @@ make package
 | Cycle Canvas (Transparent → Whiteboard → Blackboard → Glass) | `W` |
 | Toggle Touch Draw (Hover Drawing) | `D` |
 | Increase / Decrease Line Weight | `]` / `[` (or `⌥` + `1–9`) |
-| Erase Selection / Clear Canvas | `Delete` or `E` |
+| Erase Selection / Clear Canvas | `E` (`Delete` / `⌫` erases selection only) |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Copy / Paste Selected Annotations | `⌘C` / `⌘V` |
 | Save Screenshot / Copy Screenshot | `⌘S` / `⇧⌘C` |
@@ -138,7 +138,7 @@ AirChalk/
 │   ├── AirChalk/                # Executable entry point
 │   └── AirChalkCore/
 │       ├── App/                 # StageWindow, Multi-Monitor StageCoordinator, Menu Bar, UpdateChecker
-│       ├── Board/               # ChalkBoardController, B-Spline StrokeSmoother, ChalkNoteEditor, HUD Palette
+│       ├── Board/               # ChalkBoardController, CanvasStore, CanvasSelectionController, B-Spline StrokeSmoother, ChalkNoteEditor, HUD Palette
 │       ├── Pointer/             # Halo, Spotlight, and ScreenCaptureKit Loupe engines
 │       ├── Capture/             # ScreenSnapper PNG encoder, bookmarks & shutter audio player
 │       ├── Hotkeys/             # Carbon RegisterEventHotKey & overlay shortcut registry

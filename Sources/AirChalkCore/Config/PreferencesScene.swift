@@ -56,6 +56,7 @@ private struct GeneralTab: View {
                 Text(L10n.text("set.passthrough_hint"))
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section(L10n.text("sec.screenshots")) {
@@ -67,7 +68,7 @@ private struct GeneralTab: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Button(L10n.text("set.choose_folder")) {
-                        chooseSnapshotFolder()
+                        _ = ScreenSnapper.shared.chooseSnapshotDirectory()
                     }
                 }
                 Toggle(L10n.text("set.capture_sound"), isOn: $general.playCaptureSound)
@@ -90,19 +91,6 @@ private struct GeneralTab: View {
             }
         } message: {
             Text(L10n.text("set.reset_msg"))
-        }
-    }
-
-    private func chooseSnapshotFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            if let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                general.snapshotFolderBookmark = data
-                general.snapshotFolderDisplayPath = url.path
-            }
         }
     }
 }
@@ -205,9 +193,9 @@ private struct PointerHaloPreviewCard: View {
                     )
                     .shadow(color: ptr.haloGlow ? ptr.haloColor.color.opacity(0.85) : .clear, radius: ptr.haloGlow ? 10 : 0)
                     .frame(width: previewSize, height: previewSize)
-                    .scaleEffect(pulseActive && ptr.clickFeedback == .pulseScale ? 0.78 : 1.0)
-                    .rotationEffect(.degrees(pulseActive && ptr.clickFeedback == .spin ? 90 : 0))
-                    .animation(.spring(response: 0.22, dampingFraction: 0.55), value: pulseActive)
+                    .scaleEffect(pulseActive && ptr.clickFeedback == .pulseScale ? 1.28 : 1.0)
+                    .rotationEffect(.degrees(pulseActive && ptr.clickFeedback == .spin ? 180 : 0))
+                    .animation(.easeOut(duration: 0.24), value: pulseActive)
 
                 Image(systemName: "cursorarrow")
                     .font(.system(size: 16, weight: .semibold))
@@ -252,7 +240,7 @@ private struct PointerTab: View {
                 Picker(L10n.text("set.shape"), selection: $ptr.haloGeometry) {
                     ForEach(LensGeometry.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Slider(value: $ptr.haloDiameter, in: 24...160, step: 4) {
+                Slider(value: $ptr.haloDiameter, in: 24...220, step: 4) {
                     Text("\(L10n.text("set.size")) (\(Int(ptr.haloDiameter)) pt)")
                 }
                 Slider(value: $ptr.haloOpacity, in: 0.1...1.0, step: 0.05) {
@@ -273,7 +261,7 @@ private struct PointerTab: View {
                 Picker(L10n.text("set.shape"), selection: $ptr.beamGeometry) {
                     ForEach(LensGeometry.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Slider(value: $ptr.beamDiameter, in: 80...480, step: 10) {
+                Slider(value: $ptr.beamDiameter, in: 80...600, step: 10) {
                     Text("\(L10n.text("set.size")) (\(Int(ptr.beamDiameter)) pt)")
                 }
                 Slider(value: $ptr.beamDimOpacity, in: 0.2...0.95, step: 0.05) {
@@ -285,10 +273,10 @@ private struct PointerTab: View {
                 Picker(L10n.text("set.shape"), selection: $ptr.loupeGeometry) {
                     ForEach(LensGeometry.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Slider(value: $ptr.loupeDiameter, in: 120...520, step: 10) {
+                Slider(value: $ptr.loupeDiameter, in: 120...600, step: 10) {
                     Text("\(L10n.text("set.lens_size")) (\(Int(ptr.loupeDiameter)) pt)")
                 }
-                Slider(value: $ptr.loupeMagnification, in: 1.5...5.0, step: 0.25) {
+                Slider(value: $ptr.loupeMagnification, in: 1.25...6.0, step: 0.25) {
                     Text("\(L10n.text("set.magnification")) (\(String(format: "%.2f", ptr.loupeMagnification))x)")
                 }
                 ColorPicker(L10n.text("set.border_color"), selection: Binding(
@@ -326,6 +314,8 @@ private struct HotkeysTab: View {
                                     conflictMessage = nil
                                 case .conflict(let existing):
                                     conflictMessage = "\(L10n.text("shortcuts.conflict_prefix"))\(existing)"
+                                case .requiresModifier:
+                                    conflictMessage = L10n.text("shortcuts.modifier_required")
                                 }
                             }
                         }
@@ -342,6 +332,8 @@ private struct HotkeysTab: View {
                                     conflictMessage = nil
                                 case .conflict(let existing):
                                     conflictMessage = "\(L10n.text("shortcuts.conflict_prefix"))\(existing)"
+                                case .requiresModifier:
+                                    conflictMessage = L10n.text("shortcuts.modifier_required")
                                 }
                             }
                         }
@@ -374,6 +366,7 @@ private struct HotkeysTab: View {
 private struct AboutTab: View {
     @State private var isChecking = false
     @State private var statusMessage: String?
+    @State private var availableReleaseURL: URL?
 
     var body: some View {
         VStack(spacing: 14) {
@@ -411,10 +404,19 @@ private struct AboutTab: View {
             .padding(.top, 6)
 
             if let msg = statusMessage {
-                Text(msg)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.top, 2)
+                VStack(spacing: 8) {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let url = availableReleaseURL {
+                        Button(L10n.text("update.download")) {
+                            NSWorkspace.shared.open(url)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.top, 2)
             }
 
             Spacer()
@@ -425,6 +427,7 @@ private struct AboutTab: View {
     private func checkForUpdates() {
         isChecking = true
         statusMessage = nil
+        availableReleaseURL = nil
         Task {
             let result = await UpdateChecker.shared.checkLatestRelease()
             isChecking = false
@@ -433,7 +436,7 @@ private struct AboutTab: View {
                 statusMessage = String(format: L10n.text("update.uptodate_msg"), current)
             case .updateAvailable(_, let latest, let url):
                 statusMessage = String(format: L10n.text("update.available_title"), latest)
-                NSWorkspace.shared.open(url)
+                availableReleaseURL = url
             case .failed(let err):
                 statusMessage = "\(L10n.text("update.failed_title")): \(err)"
             }

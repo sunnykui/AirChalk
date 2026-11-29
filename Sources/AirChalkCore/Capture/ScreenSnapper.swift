@@ -7,13 +7,23 @@ import UserNotifications
 public final class ScreenSnapper {
     public static let shared = ScreenSnapper()
 
-    private let prefs = GeneralPrefs.shared
+    private static let filenameFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
+        return fmt
+    }()
+
+    private let prefs: GeneralPrefs
     private var requestedNotifications = false
 
     public var imageProvider: ((NSScreen) async -> CGImage?)?
     public var folderResolver: (() -> URL?)?
+    public var pasteboard: NSPasteboard = .general
 
-    public init() {}
+    public init(prefs: GeneralPrefs? = nil) {
+        self.prefs = prefs ?? .shared
+    }
 
     public func saveSnapshot(of screen: NSScreen) {
         Task {
@@ -38,8 +48,7 @@ public final class ScreenSnapper {
         let accessing = directory.startAccessingSecurityScopedResource()
         defer { if accessing { directory.stopAccessingSecurityScopedResource() } }
 
-        let filename = "AirChalk-\(Self.timestampString()).png"
-        let dest = directory.appendingPathComponent(filename)
+        let dest = uniqueDestinationURL(in: directory)
         if writePNG(image, to: dest) {
             playShutterSound()
             postNotification(body: String(format: L10n.text("snap.saved"), dest.lastPathComponent))
@@ -69,7 +78,6 @@ public final class ScreenSnapper {
             return false
         }
         let nsImage = NSImage(cgImage: image, size: screen.frame.size)
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         let ok = pasteboard.writeObjects([nsImage])
         if ok {
@@ -79,24 +87,33 @@ public final class ScreenSnapper {
         return ok
     }
 
+    @discardableResult
     public func chooseSnapshotDirectory() -> URL? {
         let panel = NSOpenPanel()
         panel.title = L10n.text("snap.choose_title")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        // Elevate above .screenSaver board overlays so modal open panel is never hidden behind whiteboard.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 4)
+        NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         storeBookmark(for: url)
         return url
     }
 
-    private func resolveSaveDirectory() -> URL? {
+    public func resolveSaveDirectory() -> URL? {
         if let data = prefs.snapshotFolderBookmark {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale) {
                 if stale { storeBookmark(for: url) }
                 return url
             }
+        }
+        if let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first,
+           FileManager.default.isWritableFile(atPath: desktop.path) {
+            return desktop
         }
         return chooseSnapshotDirectory()
     }
@@ -106,6 +123,17 @@ public final class ScreenSnapper {
             prefs.snapshotFolderBookmark = data
             prefs.snapshotFolderDisplayPath = url.path
         }
+    }
+
+    private func uniqueDestinationURL(in directory: URL) -> URL {
+        let base = "AirChalk-\(Self.filenameFormatter.string(from: Date()))"
+        var candidate = directory.appendingPathComponent("\(base).png")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = directory.appendingPathComponent("\(base)-\(suffix).png")
+            suffix += 1
+        }
+        return candidate
     }
 
     private func captureDisplayImage(screen: NSScreen) async -> CGImage? {
@@ -165,21 +193,23 @@ public final class ScreenSnapper {
 
     private func postNotification(body: String) {
         guard Bundle.main.bundleIdentifier != nil else { return }
+        // Avoid posting user notifications when running under xctest / swiftpm test runner.
+        guard NSClassFromString("XCTestCase") == nil else { return }
         let center = UNUserNotificationCenter.current()
+        let enqueue: @Sendable () -> Void = {
+            let content = UNMutableNotificationContent()
+            content.title = "AirChalk"
+            content.body = body
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            center.add(request)
+        }
         if !requestedNotifications {
             requestedNotifications = true
-            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                if granted { enqueue() }
+            }
+        } else {
+            enqueue()
         }
-        let content = UNMutableNotificationContent()
-        content.title = "AirChalk"
-        content.body = body
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        center.add(request)
-    }
-
-    private static func timestampString() -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd-HHmmss"
-        return fmt.string(from: Date())
     }
 }

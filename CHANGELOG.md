@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- Modularized `Board/` into `CanvasStore`, `CanvasSelectionController`, and `ChalkBoardController` with constructor dependency injection and symmetric Undo/Redo on batch removal, translation, and note edits.
+- Hardened multi-monitor key routing, `LoupeCaptureStream` generation-safe `SCStream` lifecycle, `HotkeyRegistry` primary-modifier enforcement, `ScreenSnapper` default `~/Desktop` resolution, and zero-warning Swift 6 concurrency compliance (`-warnings-as-errors`).
+- Added comprehensive multi-agent context and engineering SOP documentation (`AGENTS.md`, `CLAUDE.md`, `docs/ARCHITECTURE.md`, `docs/PITFALLS.md`, `docs/WORKFLOW_SOP.md`, `docs/ROADMAP.md`).
+
 ## [1.0.0] - 2026-11-29
 
 ### Added

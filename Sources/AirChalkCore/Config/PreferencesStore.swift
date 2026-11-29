@@ -143,8 +143,9 @@ public struct ColorSwatch: Codable, Equatable, Sendable {
 
 public enum AirChalkEvents {
     public static let paletteUpdated = Notification.Name("AirChalk.paletteUpdated")
-    public static let strokeWidthUpdated = Notification.Name("AirChalk.strokeWidthUpdated")
+    public static let boardPrefsUpdated = Notification.Name("AirChalk.boardPrefsUpdated")
     public static let hotkeysUpdated = Notification.Name("AirChalk.hotkeysUpdated")
+    public static let beginKeyRecording = Notification.Name("AirChalk.beginKeyRecording")
     public static let pointerPrefsUpdated = Notification.Name("AirChalk.pointerPrefsUpdated")
     public static let appChromeUpdated = Notification.Name("AirChalk.appChromeUpdated")
 }
@@ -272,6 +273,7 @@ public final class GeneralPrefs: ObservableObject {
         snapshotFolderBookmark = nil
         snapshotFolderDisplayPath = nil
         playCaptureSound = true
+        languagePreference = .system
     }
 }
 
@@ -329,7 +331,7 @@ public final class BoardPrefs: ObservableObject {
             let clamped = min(max(strokeWidth, 1.0), 30.0)
             if clamped != strokeWidth { strokeWidth = clamped; return }
             defaults.set(strokeWidth, forKey: Key.strokeWidth)
-            NotificationCenter.default.post(name: AirChalkEvents.strokeWidthUpdated, object: nil)
+            NotificationCenter.default.post(name: AirChalkEvents.boardPrefsUpdated, object: nil)
         }
     }
 
@@ -346,15 +348,24 @@ public final class BoardPrefs: ObservableObject {
     }
 
     @Published public var showCursorBadge: Bool {
-        didSet { defaults.set(showCursorBadge, forKey: Key.showCursorBadge) }
+        didSet {
+            defaults.set(showCursorBadge, forKey: Key.showCursorBadge)
+            NotificationCenter.default.post(name: AirChalkEvents.boardPrefsUpdated, object: nil)
+        }
     }
 
     @Published public var showNoteHint: Bool {
-        didSet { defaults.set(showNoteHint, forKey: Key.showNoteHint) }
+        didSet {
+            defaults.set(showNoteHint, forKey: Key.showNoteHint)
+            NotificationCenter.default.post(name: AirChalkEvents.boardPrefsUpdated, object: nil)
+        }
     }
 
     @Published public var noteFontFamily: String {
-        didSet { defaults.set(noteFontFamily, forKey: Key.noteFontFamily) }
+        didSet {
+            defaults.set(noteFontFamily, forKey: Key.noteFontFamily)
+            NotificationCenter.default.post(name: AirChalkEvents.boardPrefsUpdated, object: nil)
+        }
     }
 
     @Published public var noteFontSize: Double {
@@ -362,7 +373,10 @@ public final class BoardPrefs: ObservableObject {
     }
 
     @Published public var backdropColor: ColorSwatch {
-        didSet { Self.encodeSwatch(backdropColor, defaults: defaults, key: Key.backdropColor) }
+        didSet {
+            Self.encodeSwatch(backdropColor, defaults: defaults, key: Key.backdropColor)
+            NotificationCenter.default.post(name: AirChalkEvents.boardPrefsUpdated, object: nil)
+        }
     }
 
     @Published public var swatches: [ColorSwatch] {
@@ -377,7 +391,10 @@ public final class BoardPrefs: ObservableObject {
     }
 
     @Published public var noteBackdropEnabled: Bool {
-        didSet { defaults.set(noteBackdropEnabled, forKey: Key.noteBackdropEnabled) }
+        didSet {
+            defaults.set(noteBackdropEnabled, forKey: Key.noteBackdropEnabled)
+            NotificationCenter.default.post(name: AirChalkEvents.boardPrefsUpdated, object: nil)
+        }
     }
 
     public func swatchColor(at index: Int) -> NSColor {

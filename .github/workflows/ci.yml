@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   build-and-test:
     runs-on: macos-15
@@ -14,14 +17,11 @@ jobs:
       - name: Check Swift toolchain
         run: swift --version
 
-      - name: Build & run unit tests with coverage
-        run: swift test --enable-code-coverage
+      - name: Build & run unit tests with coverage (zero warnings)
+        run: swift test --enable-code-coverage -Xswiftc -warnings-as-errors
 
       - name: Build release app bundle
         run: ./scripts/build-app.sh release
 
-      - name: Validate plist, signature, and hygiene
-        run: |
-          plutil -lint build/AirChalk.app/Contents/Info.plist
-          codesign --verify --deep --strict build/AirChalk.app
-          make audit
+      - name: Run bundle, resource, signature, and binary hygiene verification
+        run: ./scripts/smoke-test.sh build/AirChalk.app --no-launch

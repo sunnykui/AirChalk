@@ -36,7 +36,7 @@ private struct StatusBannerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(width: 340)
+        .frame(width: 360)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -48,22 +48,17 @@ private struct StatusBannerView: View {
 @MainActor
 public final class StatusBannerController {
     private var panel: BannerPanel?
-    private var autoHideTimer: Timer?
+    private var hideTask: Task<Void, Never>?
 
     public init() {}
+
+    deinit {
+        hideTask?.cancel()
+    }
 
     public func show(message: String, duration: TimeInterval = 2.6, allowMute: Bool = false, onMute: (() -> Void)? = nil) {
         dismiss()
 
-        let screen = NSScreen.screenContainingPointer ?? NSScreen.main
-        let screenFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let bannerSize = NSSize(width: 340, height: allowMute ? 82 : 56)
-        let origin = NSPoint(
-            x: screenFrame.midX - bannerSize.width / 2.0,
-            y: screenFrame.maxY - bannerSize.height - 28
-        )
-
-        let bannerPanel = BannerPanel(frame: NSRect(origin: origin, size: bannerSize))
         let view = StatusBannerView(
             message: message,
             showMuteOption: allowMute,
@@ -76,19 +71,32 @@ public final class StatusBannerController {
             }
         )
         let hosting = NSHostingView(rootView: view)
+        let fitting = hosting.fittingSize
+        let bannerSize = NSSize(width: max(360, fitting.width), height: max(48, fitting.height))
+
+        let screen = NSScreen.screenContainingPointer ?? NSScreen.main
+        let screenFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let origin = NSPoint(
+            x: screenFrame.midX - bannerSize.width / 2.0,
+            y: screenFrame.maxY - bannerSize.height - 28
+        )
+
+        let bannerPanel = BannerPanel(frame: NSRect(origin: origin, size: bannerSize))
         hosting.frame = NSRect(origin: .zero, size: bannerSize)
         bannerPanel.contentView = hosting
         bannerPanel.orderFrontRegardless()
         self.panel = bannerPanel
 
-        autoHideTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.dismiss() }
+        hideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0.2, duration)))
+            guard !Task.isCancelled else { return }
+            self?.dismiss()
         }
     }
 
     public func dismiss() {
-        autoHideTimer?.invalidate()
-        autoHideTimer = nil
+        hideTask?.cancel()
+        hideTask = nil
         panel?.orderOut(nil)
         panel = nil
     }

@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   release:
     runs-on: macos-15
@@ -21,8 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run unit & integration test suite
-        run: swift test
+      - name: Run unit & integration test suite (zero warnings)
+        run: swift test -Xswiftc -warnings-as-errors
 
       - name: Import Developer ID certificate (optional)
         if: env.APPLE_CERTIFICATE_P12 != '' && env.APPLE_SIGNING_IDENTITY != ''
@@ -43,14 +46,26 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           ./scripts/package-release.sh "$VERSION"
-          make audit
+          ./scripts/smoke-test.sh build/AirChalk.app --no-launch
 
-      - name: Notarize & staple artifacts (optional)
-        if: env.APPLE_ID != '' && env.APPLE_TEAM_ID != '' && env.APPLE_APP_SPECIFIC_PASSWORD != '' && env.APPLE_SIGNING_IDENTITY != ''
+      - name: Notarize & staple app, ZIP, and DMG (optional)
+        if: env.APPLE_CERTIFICATE_P12 != '' && env.APPLE_SIGNING_IDENTITY != '' && env.APPLE_ID != '' && env.APPLE_TEAM_ID != '' && env.APPLE_APP_SPECIFIC_PASSWORD != ''
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           DMG="dist/AirChalk-${VERSION}-macos.dmg"
           ZIP="dist/AirChalk-${VERSION}-macos.zip"
+          xcrun notarytool submit "$ZIP" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --wait
+          xcrun stapler staple build/AirChalk.app
+          ditto -c -k --sequesterRsrc --keepParent build/AirChalk.app "$ZIP"
+          STAGING="$(mktemp -d)"
+          cp -R build/AirChalk.app "$STAGING/"
+          ln -s /Applications "$STAGING/Applications"
+          hdiutil create -volname "AirChalk ${VERSION}" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null
+          rm -rf "$STAGING"
           xcrun notarytool submit "$DMG" \
             --apple-id "$APPLE_ID" \
             --team-id "$APPLE_TEAM_ID" \

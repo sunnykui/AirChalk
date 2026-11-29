@@ -14,6 +14,7 @@ public final class CanvasSelectionController {
     private var marqueeLayer: CAShapeLayer?
     private var marqueeOrigin: CGPoint = .zero
     private var dragStart: CGPoint = .zero
+    private var lastDragDelta: CGPoint = .zero
     private var savedStrokePaths: [CAShapeLayer: CGPath] = [:]
     private var savedNoteOrigins: [ChalkNoteEditor: CGPoint] = [:]
 
@@ -24,7 +25,7 @@ public final class CanvasSelectionController {
     public var selectedCount: Int { selectedItems.count }
     public var hasSelection: Bool { !selectedItems.isEmpty }
 
-    // MARK: - Modifier & Mode Transitions
+    // MARK: - Modifier & Lifecycle Transitions
 
     public func updateCommandModifier(isPressed: Bool) {
         if isPressed && !isSelectionModeActive {
@@ -41,7 +42,22 @@ public final class CanvasSelectionController {
         }
     }
 
+    public func deselect(_ item: CanvasItem) {
+        selectedItems.remove(item)
+        if let box = highlightFrames.removeValue(forKey: item) {
+            box.removeFromSuperlayer()
+        }
+    }
+
+    public func cancelOrCommitActiveDrag() {
+        if isDragging {
+            endDragging()
+        }
+        removeMarquee()
+    }
+
     public func clearSelection() {
+        cancelOrCommitActiveDrag()
         for (_, box) in highlightFrames {
             box.removeFromSuperlayer()
         }
@@ -50,13 +66,13 @@ public final class CanvasSelectionController {
     }
 
     public func exitSelectionMode() {
+        cancelOrCommitActiveDrag()
         isSelectionModeActive = false
-        isDragging = false
-        removeMarquee()
         clearSelection()
     }
 
     public func consumeSelectedItemsForRemoval() -> [CanvasItem] {
+        cancelOrCommitActiveDrag()
         let items = Array(selectedItems)
         clearSelection()
         return items
@@ -130,8 +146,16 @@ public final class CanvasSelectionController {
     }
 
     public func refreshHighlights() {
-        for (item, box) in highlightFrames {
-            box.path = CGPath(roundedRect: store.bounds(of: item), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        let hostBounds = overlayView?.bounds ?? .zero
+        for item in Array(selectedItems) {
+            guard store.contains(item) else {
+                deselect(item)
+                continue
+            }
+            if let box = highlightFrames[item] {
+                if !hostBounds.isEmpty { box.frame = hostBounds }
+                box.path = CGPath(roundedRect: store.bounds(of: item), cornerWidth: 4, cornerHeight: 4, transform: nil)
+            }
         }
     }
 
@@ -172,6 +196,7 @@ public final class CanvasSelectionController {
     private func beginDragging(from point: CGPoint) {
         isDragging = true
         dragStart = point
+        lastDragDelta = .zero
         savedStrokePaths.removeAll()
         savedNoteOrigins.removeAll()
         for item in selectedItems {
@@ -187,6 +212,7 @@ public final class CanvasSelectionController {
     private func continueDragging(to point: CGPoint) {
         let dx = point.x - dragStart.x
         let dy = point.y - dragStart.y
+        lastDragDelta = CGPoint(x: dx, y: dy)
         var tx = CGAffineTransform(translationX: dx, y: dy)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -206,6 +232,7 @@ public final class CanvasSelectionController {
 
     private func endDragging() {
         isDragging = false
+        guard hypot(lastDragDelta.x, lastDragDelta.y) >= 0.5 else { return }
         let previousPaths = savedStrokePaths
         let previousOrigins = savedNoteOrigins
         store.recordTranslationUndo(previousPaths: previousPaths, previousOrigins: previousOrigins) { [weak self] in

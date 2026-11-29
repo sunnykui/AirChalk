@@ -3,17 +3,26 @@ import AppKit
 public final class ChalkNoteEditor: NSTextView {
     public var onRequestExit: (() -> Void)?
     public var onRequestReedit: ((ChalkNoteEditor) -> Void)?
-    public var onCommitEditing: ((ChalkNoteEditor) -> Void)?
-    public var onDragMoved: ((NSEvent, ChalkNoteEditor) -> Void)?
-    public var onDragEnded: ((NSEvent, ChalkNoteEditor) -> Void)?
+    public var onBoundsChanged: (() -> Void)?
 
-    public var noteColor: NSColor = .systemRed
-    public var useRandomGradientText: Bool = false
+    public var noteColor: NSColor = .systemRed {
+        didSet { resolvedRandomColor = nil }
+    }
+    public var useRandomGradientText: Bool = false {
+        didSet {
+            if useRandomGradientText && resolvedRandomColor == nil {
+                resolvedRandomColor = GradientPalette.presets.randomElement()?.first
+            } else if !useRandomGradientText {
+                resolvedRandomColor = nil
+            }
+        }
+    }
     public var noteFontSize: CGFloat = 28.0
     public var showPlaceholderHint: Bool = true
     public var isEditingLocked: Bool = false
-    public var registeredInUndo: Bool = false
+    public var preEditSnapshotText: String?
 
+    private var resolvedRandomColor: NSColor?
     private var anchorTopY: CGFloat = 0
     private var isResizingInternally = false
 
@@ -25,7 +34,8 @@ public final class ChalkNoteEditor: NSTextView {
     }
 
     public convenience init(origin: CGPoint, fontSize: CGFloat, color: NSColor, randomColor: Bool, maxWidth: CGFloat, showHint: Bool) {
-        let container = NSTextContainer(size: NSSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude))
+        let clampedMaxWidth = max(180, maxWidth)
+        let container = NSTextContainer(size: NSSize(width: clampedMaxWidth, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = false
         let layoutManager = NSLayoutManager()
         let storage = NSTextStorage()
@@ -34,7 +44,7 @@ public final class ChalkNoteEditor: NSTextView {
 
         let initialHeight = fontSize * 1.6
         let topY = origin.y + initialHeight * 0.5
-        let initialRect = NSRect(x: origin.x, y: topY - initialHeight, width: max(180, min(maxWidth, 360)), height: initialHeight)
+        let initialRect = NSRect(x: origin.x, y: topY - initialHeight, width: min(clampedMaxWidth, 360), height: initialHeight)
         self.init(frame: initialRect, textContainer: container)
         self.anchorTopY = topY
         self.noteFontSize = fontSize
@@ -70,7 +80,15 @@ public final class ChalkNoteEditor: NSTextView {
     public func applyStyle() {
         let font = resolvedFont()
         self.font = font
-        let effectiveColor = useRandomGradientText ? (GradientPalette.presets.randomElement()?.first ?? noteColor) : noteColor
+        let effectiveColor: NSColor
+        if useRandomGradientText {
+            if resolvedRandomColor == nil {
+                resolvedRandomColor = GradientPalette.presets.randomElement()?.first
+            }
+            effectiveColor = resolvedRandomColor ?? noteColor
+        } else {
+            effectiveColor = noteColor
+        }
         self.textColor = effectiveColor
         self.insertionPointColor = effectiveColor
         if BoardPrefs.shared.noteBackdropEnabled {
@@ -88,10 +106,10 @@ public final class ChalkNoteEditor: NSTextView {
 
     public override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        if string.isEmpty && showPlaceholderHint {
+        if string.isEmpty && showPlaceholderHint && BoardPrefs.shared.showNoteHint {
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: resolvedFont(),
-                .foregroundColor: noteColor.withAlphaComponent(0.45)
+                .foregroundColor: (textColor ?? noteColor).withAlphaComponent(0.45)
             ]
             NSAttributedString(string: Self.placeholderText, attributes: attrs)
                 .draw(at: NSPoint(x: textContainerInset.width + 4, y: textContainerInset.height))
@@ -118,10 +136,17 @@ public final class ChalkNoteEditor: NSTextView {
         let targetWidth = max(140, ceil(used.width) + textContainerInset.width * 2 + 16)
         let targetHeight = max(noteFontSize * 1.5, ceil(used.height) + textContainerInset.height * 2 + 8)
         let topY = anchorTopY > 0 ? anchorTopY : (frame.origin.y + frame.height)
+        var nextOrigin = NSPoint(x: frame.origin.x, y: topY - targetHeight)
+        if let bounds = superview?.bounds, bounds.width > 40, bounds.height > 40 {
+            nextOrigin.x = min(max(8, nextOrigin.x), max(8, bounds.width - targetWidth - 8))
+            nextOrigin.y = min(max(8, nextOrigin.y), max(8, bounds.height - targetHeight - 8))
+        }
         isResizingInternally = true
         setFrameSize(NSSize(width: targetWidth, height: targetHeight))
-        super.setFrameOrigin(NSPoint(x: frame.origin.x, y: topY - targetHeight))
+        super.setFrameOrigin(nextOrigin)
+        anchorTopY = nextOrigin.y + targetHeight
         isResizingInternally = false
+        onBoundsChanged?()
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -164,6 +189,7 @@ public final class ChalkNoteEditor: NSTextView {
             return
         }
         if event.clickCount >= 2 {
+            preEditSnapshotText = string
             isEditingLocked = false
             onRequestReedit?(self)
             super.mouseDown(with: event)

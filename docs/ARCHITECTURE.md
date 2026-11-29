@@ -70,10 +70,10 @@ AppKit manages `NSView` backing layers differently from raw `CALayer` sublayers 
 1. **`view.layer.backgroundColor`** — `.clear` (Transparent / Frosted), opaque `backdropColor` (Whiteboard), or opaque charcoal `#14171C` (Blackboard).
 2. **`frostedBackdropView` (`NSVisualEffectView`, optional)** — Inserted `.below` `strokeHost` only when `backdropMode == .frosted`.
 3. **`strokeHost` (`NSView`)** — Dedicated layer-hosting view holding all `CAShapeLayer` strokes, stamp badges (`CATextLayer` child), and `CAGradientLayer` (masked by `CAShapeLayer`).
-4. **`ChalkNoteEditor` instances (`NSTextView`)** — Inserted `.below` `paletteDock` (so notes sit above strokes and below the toolbar).
-5. **`paletteDock` (`FloatingPaletteView`)** — Draggable HUD glass toolbar, offset above `screen.visibleFrame.minY` to avoid overlapping the macOS Dock.
-6. **`cursorBadge` (`CursorToolBadgeView`)** — Floating tool/swatch indicator tracking `mouseMoved`.
-7. **Selection overlays (`highlightFrames`, `marqueeLayer`)** — Dashed `CAShapeLayer` boxes attached to `view.layer` by `CanvasSelectionController`.
+4. **`selectionOverlayHost` (`NSView`)** — Dedicated layer-hosting view holding dashed `CAShapeLayer` selection boxes (`highlightFrames`) and `marqueeLayer` managed by `CanvasSelectionController`.
+5. **`ChalkNoteEditor` instances (`NSTextView`)** — Inserted `.below` `paletteDock` (so notes sit above strokes and below the toolbar).
+6. **`paletteDock` (`FloatingPaletteView`)** — Draggable HUD glass toolbar (pinned to `.darkAqua` appearance), offset above `screen.visibleFrame.minY` to avoid overlapping the macOS Dock.
+7. **`cursorBadge` (`CursorToolBadgeView`)** — Floating tool/swatch indicator tracking `mouseMoved`.
 
 ---
 

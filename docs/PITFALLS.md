@@ -82,7 +82,7 @@ Every item below documents a **real bug encountered during development or live m
   2. Calling `NSScreen.main?.frame` inside a standalone CLI helper without `NSApplication` returned `nil` (falling back to `1440×900` on a `2560×1080` ultrawide display).
   3. Creating Unicode `CGEvent`s via `CGEventSource(stateID: .hidSystemState)` right after posting `⌘A` (`flags = [.maskCommand]`) inherited `.maskCommand` on every subsequent character (`⌘P`, `⌘9`, ...).
   4. Running `screencapture` from inside a spawned child Swift binary failed (`could not create image from display`), whereas running `screencapture -x` directly from the parent shell succeeded.
-- **Mandatory Pattern**: Follow the exact live-testing harness pattern in [`docs/WORKFLOW_SOP.md`](docs/WORKFLOW_SOP.md#3-live-macos-desktop-verification-sop): wait `3.5s` warm-up, query `CGDisplayBounds(CGMainDisplayID())`, explicitly set `down.flags = []; up.flags = []` when typing ASCII, and invoke `screencapture -x` from bash.
+- **Mandatory Pattern**: Follow the exact live-testing harness pattern in [`docs/WORKFLOW_SOP.md`](WORKFLOW_SOP.md#3-sop-safe-live-macos-desktop-verification): wait `3.5s` warm-up, query `CGDisplayBounds(CGMainDisplayID())`, explicitly set `down.flags = []; up.flags = []` when typing ASCII, and invoke `screencapture -x` from bash.
 
 ---
 

@@ -76,7 +76,10 @@ public final class UpdateChecker {
         }
         guard let payload = try? JSONDecoder().decode(GitHubReleasePayload.self, from: data),
               let latest = AppVersion(string: payload.tag_name),
-              let url = URL(string: payload.html_url) else {
+              let url = URL(string: payload.html_url),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              (host == "github.com" || host.hasSuffix(".github.com")) else {
             return .failed(L10n.text("update.error"))
         }
         if latest > current {

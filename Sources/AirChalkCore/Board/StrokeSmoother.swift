@@ -14,6 +14,17 @@ public enum ChalkTool: String, CaseIterable, Codable, Sendable {
         L10n.text("tool.\(rawValue)")
     }
 
+    public var boardAction: BoardAction {
+        switch self {
+        case .freehand: return .toolFreehand
+        case .arrow: return .toolArrow
+        case .rectangle: return .toolRectangle
+        case .circle: return .toolCircle
+        case .stamp: return .toolStamp
+        case .note: return .toolNote
+        }
+    }
+
     public var shortcutHint: String {
         switch self {
         case .freehand: return "F"
@@ -23,6 +34,15 @@ public enum ChalkTool: String, CaseIterable, Codable, Sendable {
         case .stamp: return "N"
         case .note: return "T"
         }
+    }
+
+    @MainActor
+    public func dynamicTooltip(using registry: HotkeyRegistry? = nil) -> String {
+        let resolvedRegistry = registry ?? .shared
+        if let combo = resolvedRegistry.binding(for: boardAction) {
+            return "\(label) (\(combo.displayString))"
+        }
+        return label
     }
 
     public var tooltipWithShortcut: String {

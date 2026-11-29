@@ -15,12 +15,17 @@ public struct ClipboardSnapshot {
     public let gradientColors: [CGColor]?
     public let noteText: String?
     public let noteOrigin: CGPoint?
+    public let noteContainerWidth: CGFloat
     public let noteFontSize: CGFloat
     public let noteColor: NSColor
     public let noteRandomColor: Bool
     public var labelText: String? = nil
     public var labelFontSize: CGFloat = 0
     public var shadowOpacity: Float = 0
+}
+
+private struct SendableBox<T>: @unchecked Sendable {
+    let value: T
 }
 
 @MainActor
@@ -32,6 +37,7 @@ public final class CanvasStore {
 
     public let undoManager = UndoManager()
     public var noteEventWirer: ((ChalkNoteEditor) -> Void)?
+    public var onItemRemoved: ((CanvasItem) -> Void)?
 
     public weak var canvasView: NSView?
     public weak var strokeHost: NSView?
@@ -39,9 +45,16 @@ public final class CanvasStore {
 
     private var clipboardBuffer: [ClipboardSnapshot] = []
     private var consecutivePastes: Int = 0
+    private var autoFadeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     public init() {
         undoManager.groupsByEvent = false
+    }
+
+    deinit {
+        for (_, task) in autoFadeTasks {
+            task.cancel()
+        }
     }
 
     public func attachViews(canvasView: NSView, strokeHost: NSView, paletteDock: NSView) {
@@ -54,6 +67,25 @@ public final class CanvasStore {
     public var noteCount: Int { noteEditors.count }
     public var noteTexts: [String] { noteEditors.map(\.string) }
 
+    public func contains(_ item: CanvasItem) -> Bool {
+        switch item {
+        case .stroke(let layer):
+            return strokeLayers.contains { $0 === layer }
+        case .note(let editor):
+            return noteEditors.contains { $0 === editor }
+        }
+    }
+
+    public func resizeLayerFrames(to newBounds: CGRect) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for shape in strokeLayers {
+            shape.frame = newBounds
+            gradientMaskPairs[shape]?.frame = newBounds
+        }
+        CATransaction.commit()
+    }
+
     public func recordUndoGroup(_ body: () -> Void) {
         if undoManager.isUndoing || undoManager.isRedoing {
             body()
@@ -64,7 +96,7 @@ public final class CanvasStore {
         undoManager.endUndoGrouping()
     }
 
-    // MARK: - Stamp Numbering & Labels
+    // MARK: - Stamp Numbering & Adaptive Contrast Labels
 
     public func consumeNextStampNumber() -> Int {
         let current = nextStampNumber
@@ -92,11 +124,22 @@ public final class CanvasStore {
         textLayer.string = text
         textLayer.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
         textLayer.fontSize = fontSize
-        textLayer.foregroundColor = NSColor.white.cgColor
+        textLayer.foregroundColor = Self.contrastingLabelColor(for: layer.fillColor)
         textLayer.alignmentMode = .center
         textLayer.contentsScale = backingScale
         layer.addSublayer(textLayer)
         recenterSublayerLabels(in: layer, bounds: bounds)
+    }
+
+    private static func contrastingLabelColor(for fill: CGColor?) -> CGColor {
+        guard let fill,
+              let rgb = NSColor(cgColor: fill)?.usingColorSpace(.sRGB) else {
+            return NSColor.white.cgColor
+        }
+        let lum = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+        return lum > 0.68
+            ? NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0).cgColor
+            : NSColor.white.cgColor
     }
 
     public func recenterSublayerLabels(in layer: CAShapeLayer, bounds: CGRect) {
@@ -115,7 +158,19 @@ public final class CanvasStore {
 
     // MARK: - Add & Remove Items
 
+    public func cancelAutoFade(for object: AnyObject) {
+        let id = ObjectIdentifier(object)
+        autoFadeTasks[id]?.cancel()
+        autoFadeTasks.removeValue(forKey: id)
+    }
+
     public func addStroke(_ shape: CAShapeLayer, gradient: CAGradientLayer?, recordUndo: Bool = true) {
+        cancelAutoFade(for: shape)
+        shape.removeAnimation(forKey: "airchalk.fade")
+        shape.opacity = 1.0
+        gradient?.removeAnimation(forKey: "airchalk.fade")
+        gradient?.opacity = 1.0
+
         strokeLayers.append(shape)
         if let gradient {
             gradient.mask = shape
@@ -133,6 +188,8 @@ public final class CanvasStore {
     }
 
     public func addNote(_ editor: ChalkNoteEditor, recordUndo: Bool = true) {
+        cancelAutoFade(for: editor)
+        editor.alphaValue = 1.0
         noteEventWirer?(editor)
         if let paletteDock {
             canvasView?.addSubview(editor, positioned: .below, relativeTo: paletteDock)
@@ -148,21 +205,42 @@ public final class CanvasStore {
     }
 
     public func removeStroke(_ shape: CAShapeLayer) {
+        cancelAutoFade(for: shape)
         let grad = gradientMaskPairs.removeValue(forKey: shape)
         grad?.removeFromSuperlayer()
         shape.removeFromSuperlayer()
         strokeLayers.removeAll { $0 === shape }
         recalculateNextStampNumber()
+        onItemRemoved?(.stroke(shape))
     }
 
     public func removeNote(_ editor: ChalkNoteEditor) {
+        cancelAutoFade(for: editor)
         editor.removeFromSuperview()
         noteEditors.removeAll { $0 === editor }
+        onItemRemoved?(.note(editor))
     }
 
-    public func pruneEmptyNotes() {
-        for editor in noteEditors where editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            removeNote(editor)
+    public func finalizeEditedNotes() {
+        for editor in noteEditors {
+            let trimmed = editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                if let previous = editor.preEditSnapshotText, !previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // User cleared a previously committed note during re-edit: restore text onto editor before recording undoable removal!
+                    editor.string = previous
+                    editor.preEditSnapshotText = nil
+                    editor.resizeToFitContent()
+                    removeItems([.note(editor)])
+                } else {
+                    removeNote(editor)
+                }
+            } else if let previous = editor.preEditSnapshotText, previous != editor.string {
+                let newText = editor.string
+                editor.preEditSnapshotText = nil
+                recordNoteTextUndo(editor: editor, from: previous, to: newText)
+            } else {
+                editor.preEditSnapshotText = nil
+            }
         }
     }
 
@@ -170,7 +248,7 @@ public final class CanvasStore {
         guard !items.isEmpty else { return }
         var removedStrokes: [(CAShapeLayer, CAGradientLayer?)] = []
         var removedNotes: [ChalkNoteEditor] = []
-        for item in items {
+        for item in items where contains(item) {
             switch item {
             case .stroke(let layer):
                 let grad = gradientMaskPairs[layer]
@@ -181,12 +259,18 @@ public final class CanvasStore {
                 removeNote(editor)
             }
         }
+        guard !removedStrokes.isEmpty || !removedNotes.isEmpty else { return }
         recordUndoGroup {
             registerBatchRemoveUndo(strokes: removedStrokes, notes: removedNotes)
         }
     }
 
     public func clearAll() {
+        for (_, task) in autoFadeTasks {
+            task.cancel()
+        }
+        autoFadeTasks.removeAll()
+
         for shape in strokeLayers {
             gradientMaskPairs[shape]?.removeFromSuperlayer()
             shape.removeFromSuperlayer()
@@ -250,9 +334,10 @@ public final class CanvasStore {
 
     @discardableResult
     public func copyItems(_ items: Set<CanvasItem>) -> Int {
-        guard !items.isEmpty else { return 0 }
+        let valid = items.filter { contains($0) }
+        guard !valid.isEmpty else { return 0 }
         consecutivePastes = 0
-        clipboardBuffer = items.compactMap { item in
+        clipboardBuffer = valid.compactMap { item in
             switch item {
             case .stroke(let layer):
                 let grad = gradientMaskPairs[layer]
@@ -266,6 +351,7 @@ public final class CanvasStore {
                     gradientColors: grad?.colors as? [CGColor],
                     noteText: nil,
                     noteOrigin: nil,
+                    noteContainerWidth: 0,
                     noteFontSize: 0,
                     noteColor: .clear,
                     noteRandomColor: false,
@@ -283,6 +369,7 @@ public final class CanvasStore {
                     gradientColors: nil,
                     noteText: editor.string,
                     noteOrigin: editor.frame.origin,
+                    noteContainerWidth: editor.textContainer?.size.width ?? 400,
                     noteFontSize: editor.noteFontSize,
                     noteColor: editor.noteColor,
                     noteRandomColor: editor.useRandomGradientText
@@ -339,29 +426,30 @@ public final class CanvasStore {
                     }
                 } else if let text = snap.noteText, let origin = snap.noteOrigin {
                     let editor = ChalkNoteEditor(
-                        origin: CGPoint(x: origin.x + shift, y: origin.y - shift + snap.noteFontSize * 0.8),
+                        origin: origin,
                         fontSize: snap.noteFontSize,
                         color: snap.noteColor,
                         randomColor: snap.noteRandomColor,
-                        maxWidth: 400,
+                        maxWidth: max(240, snap.noteContainerWidth),
                         showHint: false
                     )
                     editor.string = text
                     editor.isEditingLocked = true
-                    editor.resizeToFitContent()
                     addNote(editor, recordUndo: false)
+                    editor.setFrameOrigin(CGPoint(x: origin.x + shift, y: origin.y - shift))
+                    editor.resizeToFitContent()
                     registerAddNoteUndo(editor)
                 }
             }
         }
     }
 
-    // MARK: - Translation Undo & Auto-Fade
+    // MARK: - Translation & Text Undo + Auto-Fade
 
     public func recordTranslationUndo(
         previousPaths: [CAShapeLayer: CGPath],
         previousOrigins: [ChalkNoteEditor: CGPoint],
-        onChanged: @escaping () -> Void
+        onChanged: @escaping @MainActor () -> Void
     ) {
         recordUndoGroup {
             registerTranslationUndoStep(paths: previousPaths, origins: previousOrigins, onChanged: onChanged)
@@ -371,36 +459,60 @@ public final class CanvasStore {
     private func registerTranslationUndoStep(
         paths: [CAShapeLayer: CGPath],
         origins: [ChalkNoteEditor: CGPoint],
-        onChanged: @escaping () -> Void
+        onChanged: @escaping @MainActor () -> Void
     ) {
+        let boxed = SendableBox(value: (paths, origins, onChanged))
         undoManager.registerUndo(withTarget: self) { target in
-            var redoPaths: [CAShapeLayer: CGPath] = [:]
-            var redoOrigins: [ChalkNoteEditor: CGPoint] = [:]
-            for (layer, path) in paths {
-                if let cur = layer.path { redoPaths[layer] = cur }
-                layer.path = path
-                target.recenterSublayerLabels(in: layer, bounds: path.boundingBoxOfPath)
-                if let grad = target.gradientMaskPairs[layer] { grad.mask = layer }
+            MainActor.assumeIsolated {
+                let (savedPaths, savedOrigins, callback) = boxed.value
+                var redoPaths: [CAShapeLayer: CGPath] = [:]
+                var redoOrigins: [ChalkNoteEditor: CGPoint] = [:]
+                for (layer, path) in savedPaths {
+                    if let cur = layer.path { redoPaths[layer] = cur }
+                    layer.path = path
+                    target.recenterSublayerLabels(in: layer, bounds: path.boundingBoxOfPath)
+                    if let grad = target.gradientMaskPairs[layer] { grad.mask = layer }
+                }
+                for (editor, origin) in savedOrigins {
+                    redoOrigins[editor] = editor.frame.origin
+                    editor.setFrameOrigin(origin)
+                }
+                callback()
+                target.registerTranslationUndoStep(paths: redoPaths, origins: redoOrigins, onChanged: callback)
             }
-            for (editor, origin) in origins {
-                redoOrigins[editor] = editor.frame.origin
-                editor.setFrameOrigin(origin)
+        }
+    }
+
+    private func recordNoteTextUndo(editor: ChalkNoteEditor, from oldText: String, to newText: String) {
+        recordUndoGroup {
+            registerNoteTextStep(editor: editor, targetText: oldText, inverseText: newText)
+        }
+    }
+
+    private func registerNoteTextStep(editor: ChalkNoteEditor, targetText: String, inverseText: String) {
+        let boxed = SendableBox(value: (editor, targetText, inverseText))
+        undoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                let (ed, nextStr, prevStr) = boxed.value
+                ed.string = nextStr
+                ed.resizeToFitContent()
+                target.registerNoteTextStep(editor: ed, targetText: prevStr, inverseText: nextStr)
             }
-            onChanged()
-            target.registerTranslationUndoStep(paths: redoPaths, origins: redoOrigins, onChanged: onChanged)
         }
     }
 
     public func scheduleAutoFade(shape: CAShapeLayer, gradient: CAGradientLayer?, delaySeconds: Double) {
+        cancelAutoFade(for: shape)
+        let id = ObjectIdentifier(shape)
         let delay = max(0.4, delaySeconds)
-        Task { @MainActor [weak self, weak shape, weak gradient] in
+        autoFadeTasks[id] = Task { @MainActor [weak self, weak shape, weak gradient] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self, let shape else { return }
+            guard !Task.isCancelled, let self, let shape, self.strokeLayers.contains(where: { $0 === shape }) else { return }
             let targetLayer: CALayer = gradient ?? shape
             CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self, weak shape] in
                 Task { @MainActor in
-                    guard let self, let shape else { return }
+                    guard let self, let shape, self.strokeLayers.contains(where: { $0 === shape }) else { return }
                     self.removeStroke(shape)
                 }
             }
@@ -416,40 +528,56 @@ public final class CanvasStore {
     }
 
     public func scheduleAutoFade(note: ChalkNoteEditor, delaySeconds: Double) {
+        cancelAutoFade(for: note)
+        let id = ObjectIdentifier(note)
         let delay = max(0.4, delaySeconds)
-        Task { @MainActor [weak self, weak note] in
+        autoFadeTasks[id] = Task { @MainActor [weak self, weak note] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self, let note else { return }
+            guard !Task.isCancelled, let self, let note, self.noteEditors.contains(where: { $0 === note }) else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.35
                 note.animator().alphaValue = 0.0
             }, completionHandler: { [weak self, weak note] in
                 Task { @MainActor in
-                    guard let self, let note else { return }
+                    guard let self, let note, self.noteEditors.contains(where: { $0 === note }) else { return }
                     self.removeNote(note)
                 }
             })
         }
     }
 
-    // MARK: - Undo Registration Helpers
+    // MARK: - Concurrency-Safe Undo Registration Helpers
 
     private func registerAddStrokeUndo(shape: CAShapeLayer, gradient: CAGradientLayer?) {
+        let boxed = SendableBox(value: (shape, gradient))
         undoManager.registerUndo(withTarget: self) { target in
-            target.removeStroke(shape)
-            target.undoManager.registerUndo(withTarget: target) { redoTarget in
-                redoTarget.addStroke(shape, gradient: gradient, recordUndo: false)
-                redoTarget.registerAddStrokeUndo(shape: shape, gradient: gradient)
+            MainActor.assumeIsolated {
+                let (s, _) = boxed.value
+                target.removeStroke(s)
+                target.undoManager.registerUndo(withTarget: target) { redoTarget in
+                    MainActor.assumeIsolated {
+                        let (rs, rg) = boxed.value
+                        redoTarget.addStroke(rs, gradient: rg, recordUndo: false)
+                        redoTarget.registerAddStrokeUndo(shape: rs, gradient: rg)
+                    }
+                }
             }
         }
     }
 
     private func registerAddNoteUndo(_ editor: ChalkNoteEditor) {
+        let boxed = SendableBox(value: editor)
         undoManager.registerUndo(withTarget: self) { target in
-            target.removeNote(editor)
-            target.undoManager.registerUndo(withTarget: target) { redoTarget in
-                redoTarget.addNote(editor, recordUndo: false)
-                redoTarget.registerAddNoteUndo(editor)
+            MainActor.assumeIsolated {
+                let ed = boxed.value
+                target.removeNote(ed)
+                target.undoManager.registerUndo(withTarget: target) { redoTarget in
+                    MainActor.assumeIsolated {
+                        let red = boxed.value
+                        redoTarget.addNote(red, recordUndo: false)
+                        redoTarget.registerAddNoteUndo(red)
+                    }
+                }
             }
         }
     }
@@ -458,21 +586,28 @@ public final class CanvasStore {
         strokes: [(CAShapeLayer, CAGradientLayer?)],
         notes: [ChalkNoteEditor]
     ) {
+        let boxed = SendableBox(value: (strokes, notes))
         undoManager.registerUndo(withTarget: self) { target in
-            for (shape, grad) in strokes {
-                target.addStroke(shape, gradient: grad, recordUndo: false)
-            }
-            for note in notes {
-                target.addNote(note, recordUndo: false)
-            }
-            target.undoManager.registerUndo(withTarget: target) { redoTarget in
-                for (shape, _) in strokes {
-                    redoTarget.removeStroke(shape)
+            MainActor.assumeIsolated {
+                let (sList, nList) = boxed.value
+                for (shape, grad) in sList {
+                    target.addStroke(shape, gradient: grad, recordUndo: false)
                 }
-                for note in notes {
-                    redoTarget.removeNote(note)
+                for note in nList {
+                    target.addNote(note, recordUndo: false)
                 }
-                redoTarget.registerBatchRemoveUndo(strokes: strokes, notes: notes)
+                target.undoManager.registerUndo(withTarget: target) { redoTarget in
+                    MainActor.assumeIsolated {
+                        let (rsList, rnList) = boxed.value
+                        for (shape, _) in rsList {
+                            redoTarget.removeStroke(shape)
+                        }
+                        for note in rnList {
+                            redoTarget.removeNote(note)
+                        }
+                        redoTarget.registerBatchRemoveUndo(strokes: rsList, notes: rnList)
+                    }
+                }
             }
         }
     }

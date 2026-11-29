@@ -9,20 +9,30 @@ public final class FloatingPaletteView: NSView {
     public var onToggleHighlighter: (() -> Void)?
     public var onCycleBackdrop: (() -> Void)?
     public var onUndo: (() -> Void)?
+    public var onRedo: (() -> Void)?
     public var onSnapshot: (() -> Void)?
     public var onErase: (() -> Void)?
     public var onClose: (() -> Void)?
 
     private let stack = NSStackView()
+    private var gripView: NSImageView!
     private var colorButtons: [NSButton] = []
     private var toolButtons: [ChalkTool: NSButton] = [:]
     private var gradientButton: NSButton!
+    private var weightButton: NSButton!
     private var highlighterButton: NSButton!
     private var backdropButton: NSButton!
+    private var undoButton: NSButton!
+    private var redoButton: NSButton!
+    private var snapshotButton: NSButton!
+    private var eraseButton: NSButton!
+    private var closeButton: NSButton!
     private var dragAnchor: CGPoint?
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        // Pin HUD glass palette to dark appearance so icons remain crisp white in both Light and Dark macOS appearances.
+        appearance = NSAppearance(named: .darkAqua)
         buildUI()
     }
 
@@ -52,8 +62,8 @@ public final class FloatingPaletteView: NSView {
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        stack.spacing = 5
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         stack.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addSubview(stack)
 
@@ -68,10 +78,9 @@ public final class FloatingPaletteView: NSView {
             stack.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor)
         ])
 
-        let grip = NSImageView(image: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag") ?? NSImage())
-        grip.contentTintColor = .secondaryLabelColor
-        grip.toolTip = L10n.text("palette.drag")
-        stack.addArrangedSubview(grip)
+        gripView = NSImageView(image: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag") ?? NSImage())
+        gripView.contentTintColor = .secondaryLabelColor
+        stack.addArrangedSubview(gripView)
 
         for idx in 0..<5 {
             let btn = makeSwatchButton(index: idx)
@@ -79,13 +88,13 @@ public final class FloatingPaletteView: NSView {
             stack.addArrangedSubview(btn)
         }
 
-        gradientButton = makeIconButton(symbol: "sparkles", tooltip: L10n.text("palette.gradient"), action: #selector(handleGradient))
+        gradientButton = makeIconButton(symbol: "sparkles", action: #selector(handleGradient))
         stack.addArrangedSubview(gradientButton)
 
         stack.addArrangedSubview(makeDivider())
 
         for tool in ChalkTool.allCases {
-            let btn = makeIconButton(symbol: tool.symbolName, tooltip: tool.tooltipWithShortcut, action: #selector(handleTool(_:)))
+            let btn = makeIconButton(symbol: tool.symbolName, action: #selector(handleTool(_:)))
             btn.tag = ChalkTool.allCases.firstIndex(of: tool) ?? 0
             toolButtons[tool] = btn
             stack.addArrangedSubview(btn)
@@ -93,20 +102,30 @@ public final class FloatingPaletteView: NSView {
 
         stack.addArrangedSubview(makeDivider())
 
-        stack.addArrangedSubview(makeIconButton(symbol: "lineweight", tooltip: L10n.text("palette.weight"), action: #selector(handleCycleWeight)))
-        highlighterButton = makeIconButton(symbol: "highlighter", tooltip: L10n.text("palette.highlighter"), action: #selector(handleHighlighter))
+        weightButton = makeIconButton(symbol: "lineweight", action: #selector(handleCycleWeight))
+        stack.addArrangedSubview(weightButton)
+        highlighterButton = makeIconButton(symbol: "highlighter", action: #selector(handleHighlighter))
         stack.addArrangedSubview(highlighterButton)
-        backdropButton = makeIconButton(symbol: "rectangle.on.rectangle.angled", tooltip: L10n.text("palette.backdrop"), action: #selector(handleBackdrop))
+        backdropButton = makeIconButton(symbol: "rectangle.on.rectangle.angled", action: #selector(handleBackdrop))
         stack.addArrangedSubview(backdropButton)
-        stack.addArrangedSubview(makeIconButton(symbol: "arrow.uturn.backward", tooltip: L10n.text("palette.undo"), action: #selector(handleUndo)))
-        stack.addArrangedSubview(makeIconButton(symbol: "camera", tooltip: L10n.text("palette.snapshot"), action: #selector(handleSnapshot)))
+        undoButton = makeIconButton(symbol: "arrow.uturn.backward", action: #selector(handleUndo))
+        stack.addArrangedSubview(undoButton)
+        redoButton = makeIconButton(symbol: "arrow.uturn.forward", action: #selector(handleRedo))
+        stack.addArrangedSubview(redoButton)
+        snapshotButton = makeIconButton(symbol: "camera", action: #selector(handleSnapshot))
+        stack.addArrangedSubview(snapshotButton)
 
         stack.addArrangedSubview(makeDivider())
 
-        stack.addArrangedSubview(makeIconButton(symbol: "eraser", tooltip: L10n.text("palette.erase"), action: #selector(handleErase)))
-        stack.addArrangedSubview(makeIconButton(symbol: "xmark.circle.fill", tooltip: L10n.text("palette.stop"), action: #selector(handleClose)))
+        eraseButton = makeIconButton(symbol: "eraser", action: #selector(handleErase))
+        stack.addArrangedSubview(eraseButton)
+        closeButton = makeIconButton(symbol: "xmark.circle.fill", action: #selector(handleClose))
+        stack.addArrangedSubview(closeButton)
 
-        refreshSwatches()
+        Task { @MainActor [weak self] in
+            self?.refreshSwatches()
+            self?.refreshTooltips()
+        }
         layoutSubtreeIfNeeded()
         setFrameSize(stack.fittingSize)
     }
@@ -118,7 +137,7 @@ public final class FloatingPaletteView: NSView {
         btn.wantsLayer = true
         btn.layer?.cornerRadius = 11
         btn.layer?.borderWidth = 2
-        btn.layer?.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
+        btn.layer?.borderColor = NSColor.white.withAlphaComponent(0.65).cgColor
         btn.tag = index
         btn.target = self
         btn.action = #selector(handleSwatch(_:))
@@ -130,14 +149,13 @@ public final class FloatingPaletteView: NSView {
         return btn
     }
 
-    private func makeIconButton(symbol: String, tooltip: String, action: Selector) -> NSButton {
+    private func makeIconButton(symbol: String, action: Selector) -> NSButton {
         let btn = NSButton(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
-        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
+        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: symbol)
         btn.bezelStyle = .regularSquare
         btn.isBordered = false
         btn.wantsLayer = true
         btn.layer?.cornerRadius = 6
-        btn.toolTip = tooltip
         btn.target = self
         btn.action = action
         btn.translatesAutoresizingMaskIntoConstraints = false
@@ -151,7 +169,7 @@ public final class FloatingPaletteView: NSView {
     private func makeDivider() -> NSView {
         let div = NSView()
         div.wantsLayer = true
-        div.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        div.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
         div.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             div.widthAnchor.constraint(equalToConstant: 1),
@@ -161,32 +179,79 @@ public final class FloatingPaletteView: NSView {
     }
 
     @MainActor
-    public func refreshSwatches() {
-        let prefs = BoardPrefs.shared
+    public func refreshSwatches(using prefs: BoardPrefs? = nil) {
+        let resolvedPrefs = prefs ?? .shared
         for (idx, btn) in colorButtons.enumerated() {
-            btn.layer?.backgroundColor = prefs.swatchColor(at: idx).cgColor
+            btn.layer?.backgroundColor = resolvedPrefs.swatchColor(at: idx).cgColor
         }
+    }
+
+    @MainActor
+    public func refreshTooltips(using registry: HotkeyRegistry? = nil) {
+        let resolvedRegistry = registry ?? .shared
+        func format(_ baseKey: String, _ action: BoardAction) -> String {
+            let base = L10n.text(baseKey)
+            if let combo = resolvedRegistry.binding(for: action) {
+                return "\(base) (\(combo.displayString))"
+            }
+            return base
+        }
+
+        gripView.toolTip = L10n.text("palette.drag")
+        let swatchActions: [BoardAction] = [.swatch1, .swatch2, .swatch3, .swatch4, .swatch5]
+        for (idx, btn) in colorButtons.enumerated() where swatchActions.indices.contains(idx) {
+            let base = String(format: L10n.text("palette.swatch"), idx + 1)
+            if let combo = resolvedRegistry.binding(for: swatchActions[idx]) {
+                btn.toolTip = "\(base) (\(combo.displayString))"
+            } else {
+                btn.toolTip = base
+            }
+        }
+        for (tool, btn) in toolButtons {
+            btn.toolTip = tool.dynamicTooltip(using: resolvedRegistry)
+        }
+        gradientButton.toolTip = format("palette.gradient", .toggleGradient)
+        weightButton.toolTip = L10n.text("palette.weight")
+        highlighterButton.toolTip = format("palette.highlighter", .toggleHighlighter)
+        backdropButton.toolTip = format("palette.backdrop", .toggleWhiteboard)
+        undoButton.toolTip = format("palette.undo", .undo)
+        redoButton.toolTip = format("palette.redo", .redo)
+        snapshotButton.toolTip = format("palette.snapshot", .saveSnapshot)
+        eraseButton.toolTip = format("palette.erase", .eraseAll)
+        closeButton.toolTip = L10n.text("palette.stop")
     }
 
     public func updateSelection(
         tool: ChalkTool,
+        selectedSwatchIndex: Int? = nil,
         gradientActive: Bool,
         highlighterActive: Bool = false,
         backdropActive: Bool = false
     ) {
+        for (idx, btn) in colorButtons.enumerated() {
+            let isSelected = (!gradientActive && selectedSwatchIndex == idx)
+            btn.layer?.borderWidth = isSelected ? 2.8 : 1.6
+            btn.layer?.borderColor = isSelected
+                ? NSColor.white.cgColor
+                : NSColor.white.withAlphaComponent(0.55).cgColor
+        }
         for (t, btn) in toolButtons {
             let active = (t == tool)
-            btn.layer?.backgroundColor = active ? NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
-            btn.contentTintColor = active ? .controlAccentColor : .labelColor
+            btn.layer?.backgroundColor = active ? NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor : NSColor.clear.cgColor
+            btn.contentTintColor = active ? .controlAccentColor : .white
         }
-        gradientButton.layer?.backgroundColor = gradientActive ? NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
-        gradientButton.contentTintColor = gradientActive ? .controlAccentColor : .labelColor
+        gradientButton.layer?.backgroundColor = gradientActive ? NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor : NSColor.clear.cgColor
+        gradientButton.contentTintColor = gradientActive ? .controlAccentColor : .white
 
-        highlighterButton.layer?.backgroundColor = highlighterActive ? NSColor.systemYellow.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
-        highlighterButton.contentTintColor = highlighterActive ? .systemYellow : .labelColor
+        highlighterButton.layer?.backgroundColor = highlighterActive ? NSColor.systemYellow.withAlphaComponent(0.32).cgColor : NSColor.clear.cgColor
+        highlighterButton.contentTintColor = highlighterActive ? .systemYellow : .white
 
-        backdropButton.layer?.backgroundColor = backdropActive ? NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor : NSColor.clear.cgColor
-        backdropButton.contentTintColor = backdropActive ? .controlAccentColor : .labelColor
+        backdropButton.layer?.backgroundColor = backdropActive ? NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor : NSColor.clear.cgColor
+        backdropButton.contentTintColor = backdropActive ? .controlAccentColor : .white
+
+        for btn in [weightButton, undoButton, redoButton, snapshotButton, eraseButton, closeButton] {
+            btn?.contentTintColor = .white
+        }
     }
 
     @objc private func handleSwatch(_ sender: NSButton) { onSelectColorIndex?(sender.tag) }
@@ -199,6 +264,7 @@ public final class FloatingPaletteView: NSView {
     @objc private func handleHighlighter() { onToggleHighlighter?() }
     @objc private func handleBackdrop() { onCycleBackdrop?() }
     @objc private func handleUndo() { onUndo?() }
+    @objc private func handleRedo() { onRedo?() }
     @objc private func handleSnapshot() { onSnapshot?() }
     @objc private func handleErase() { onErase?() }
     @objc private func handleClose() { onClose?() }
@@ -213,8 +279,8 @@ public final class FloatingPaletteView: NSView {
         let dx = current.x - anchor.x
         let dy = current.y - anchor.y
         var nextOrigin = CGPoint(x: frame.origin.x + dx, y: frame.origin.y + dy)
-        nextOrigin.x = min(max(8, nextOrigin.x), superview.bounds.width - frame.width - 8)
-        nextOrigin.y = min(max(8, nextOrigin.y), superview.bounds.height - frame.height - 8)
+        nextOrigin.x = min(max(8, nextOrigin.x), max(8, superview.bounds.width - frame.width - 8))
+        nextOrigin.y = min(max(8, nextOrigin.y), max(8, superview.bounds.height - frame.height - 8))
         setFrameOrigin(nextOrigin)
         dragAnchor = current
     }
@@ -290,6 +356,7 @@ public struct KeybindingCheatsheetView: View {
                     }
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

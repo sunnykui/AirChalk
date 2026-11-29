@@ -45,7 +45,20 @@ public final class StageCoordinator {
     private var screenObserver: NSObjectProtocol?
     private var previousFrontApp: NSRunningApplication?
 
-    public init() {}
+    public init() {
+        loupeController.onPermissionError = { [weak self] message in
+            self?.bannerController.show(message: message, duration: 3.2)
+        }
+    }
+
+    deinit {
+        if let obs = spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = screenObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
 
     public func startServices() {
         HotkeyRegistry.shared.installGlobalHandler { [weak self] action in
@@ -70,6 +83,9 @@ public final class StageCoordinator {
         controller.onRequestCopySnapshot = { screen in
             ScreenSnapper.shared.copySnapshotToClipboard(of: screen)
         }
+        controller.onRequestToggleControls = { [weak self] in
+            self?.toggleBoardControls()
+        }
         controller.onRequestToggleCheatsheet = { [weak self] in
             self?.toggleCheatsheet()
         }
@@ -85,24 +101,26 @@ public final class StageCoordinator {
 
     // MARK: - Board Lifecycle (Multi-Monitor)
 
-    public func toggleBoard(showControls: Bool = true) {
+    public func toggleBoard(showControls: Bool = true, activateApp: Bool = true) {
         if isBoardActive {
-            stopBoard()
+            stopBoard(restorePreviousApp: activateApp)
         } else {
-            startBoard(showControls: showControls)
+            startBoard(showControls: showControls, activateApp: activateApp)
         }
     }
 
-    public func startBoard(showControls: Bool = true) {
-        let front = NSWorkspace.shared.frontmostApplication
-        if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            previousFrontApp = front
+    public func startBoard(showControls: Bool = true, activateApp: Bool = true) {
+        if activateApp {
+            let front = NSWorkspace.shared.frontmostApplication
+            if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousFrontApp = front
+            }
         }
         controlsVisible = showControls
         isBoardActive = true
-        reconcileBoardScreens(showControls: showControls, prepareNewSession: true)
+        reconcileBoardScreens(showControls: showControls, prepareNewSession: true, activateApp: activateApp)
 
-        if GeneralPrefs.shared.passthroughFirst && !GeneralPrefs.shared.mutePassthroughBanner {
+        if activateApp && GeneralPrefs.shared.passthroughFirst && !GeneralPrefs.shared.mutePassthroughBanner {
             let keyLabel = GeneralPrefs.shared.passthroughKey.label
             bannerController.show(
                 message: String(format: L10n.text("banner.interactive"), keyLabel),
@@ -118,7 +136,7 @@ public final class StageCoordinator {
         onStateChanged?()
     }
 
-    private func reconcileBoardScreens(showControls: Bool, prepareNewSession: Bool) {
+    private func reconcileBoardScreens(showControls: Bool, prepareNewSession: Bool, activateApp: Bool) {
         let screens = NSScreen.screens
         let pointerScreen = NSScreen.screenContainingPointer ?? NSScreen.main ?? screens.first
         let descriptors: [DisplayDescriptor] = screens.enumerated().map { index, screen in
@@ -128,7 +146,7 @@ public final class StageCoordinator {
                 isPointerScreen: screen == pointerScreen
             )
         }
-        reconcileDisplays(descriptors, showControls: showControls, prepareNewSession: prepareNewSession, activateApp: true)
+        reconcileDisplays(descriptors, showControls: showControls, prepareNewSession: prepareNewSession, activateApp: activateApp)
     }
 
     public func reconcileDisplays(
@@ -154,7 +172,7 @@ public final class StageCoordinator {
             } else {
                 slot.controller.setControlsVisible(showControls)
             }
-            slot.panel.orderFrontRegardless()
+            if activateApp { slot.panel.orderFrontRegardless() }
             keyPanel = slot.panel
         } else {
             for desc in displays {
@@ -169,7 +187,7 @@ public final class StageCoordinator {
                 } else {
                     slot.controller.setControlsVisible(showDockHere)
                 }
-                slot.panel.orderFrontRegardless()
+                if activateApp { slot.panel.orderFrontRegardless() }
                 if desc.isPointerScreen {
                     keyPanel = slot.panel
                 }
@@ -209,15 +227,18 @@ public final class StageCoordinator {
         return slot
     }
 
-    public func stopBoard() {
+    public func stopBoard(restorePreviousApp: Bool = true) {
         guard isBoardActive else { return }
         isBoardActive = false
         removeSpaceAndScreenTracking()
+        bannerController.dismiss()
         for slot in boardSlots.values {
             slot.controller.teardownSession()
             slot.panel.orderOut(nil)
         }
-        previousFrontApp?.activate()
+        if restorePreviousApp {
+            previousFrontApp?.activate()
+        }
         previousFrontApp = nil
         onStateChanged?()
     }
@@ -225,8 +246,10 @@ public final class StageCoordinator {
     public func toggleBoardControls() {
         guard isBoardActive else { return }
         controlsVisible.toggle()
+        let pointerScreen = NSScreen.screenContainingPointer ?? NSScreen.main
         for slot in boardSlots.values {
-            slot.controller.setControlsVisible(controlsVisible)
+            let isPrimary = (slot.panel.screen == pointerScreen) || boardSlots.count <= 1
+            slot.controller.setControlsVisible(controlsVisible && isPrimary)
         }
         onStateChanged?()
     }
@@ -252,7 +275,7 @@ public final class StageCoordinator {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isBoardActive else { return }
-                self.reconcileBoardScreens(showControls: self.controlsVisible, prepareNewSession: false)
+                self.reconcileBoardScreens(showControls: self.controlsVisible, prepareNewSession: false, activateApp: true)
             }
         }
     }
@@ -285,25 +308,33 @@ public final class StageCoordinator {
         onStateChanged?()
     }
 
-    public func adjustActivePointerSize(delta: Double) {
-        let prefs = PointerPrefs.shared
+    public func adjustActivePointerSize(delta: Double, prefs: PointerPrefs? = nil, showBanner: Bool = true) {
+        let targetPrefs = prefs ?? .shared
         if loupeController.isRunning {
-            prefs.loupeDiameter = min(max(prefs.loupeDiameter + delta, 120), 600)
-            bannerController.show(message: String(format: L10n.text("banner.zoom_size"), Int(prefs.loupeDiameter)), duration: 1.5)
+            targetPrefs.loupeDiameter = min(max(targetPrefs.loupeDiameter + delta, 120), 600)
+            if showBanner {
+                bannerController.show(message: String(format: L10n.text("banner.zoom_size"), Int(targetPrefs.loupeDiameter)), duration: 1.5)
+            }
         } else if beamController.isRunning {
-            prefs.beamDiameter = min(max(prefs.beamDiameter + delta, 80), 600)
-            bannerController.show(message: String(format: L10n.text("banner.spot_size"), Int(prefs.beamDiameter)), duration: 1.5)
+            targetPrefs.beamDiameter = min(max(targetPrefs.beamDiameter + delta, 80), 600)
+            if showBanner {
+                bannerController.show(message: String(format: L10n.text("banner.spot_size"), Int(targetPrefs.beamDiameter)), duration: 1.5)
+            }
         } else if haloController.isRunning {
-            prefs.haloDiameter = min(max(prefs.haloDiameter + delta, 24), 220)
-            bannerController.show(message: String(format: L10n.text("banner.halo_size"), Int(prefs.haloDiameter)), duration: 1.5)
+            targetPrefs.haloDiameter = min(max(targetPrefs.haloDiameter + delta, 24), 220)
+            if showBanner {
+                bannerController.show(message: String(format: L10n.text("banner.halo_size"), Int(targetPrefs.haloDiameter)), duration: 1.5)
+            }
         }
     }
 
-    public func adjustZoomMagnification(delta: Double) {
+    public func adjustZoomMagnification(delta: Double, prefs: PointerPrefs? = nil, showBanner: Bool = true) {
         guard loupeController.isRunning else { return }
-        let prefs = PointerPrefs.shared
-        prefs.loupeMagnification = min(max(prefs.loupeMagnification + delta, 1.25), 6.0)
-        bannerController.show(message: String(format: L10n.text("banner.zoom_level"), prefs.loupeMagnification), duration: 1.5)
+        let targetPrefs = prefs ?? .shared
+        targetPrefs.loupeMagnification = min(max(targetPrefs.loupeMagnification + delta, 1.25), 6.0)
+        if showBanner {
+            bannerController.show(message: String(format: L10n.text("banner.zoom_level"), targetPrefs.loupeMagnification), duration: 1.5)
+        }
     }
 
     public func toggleFullScreenZoom() {
@@ -321,6 +352,12 @@ public final class StageCoordinator {
 
     // MARK: - Windows
 
+    public func refreshLocalizedWindowTitles() {
+        preferencesWindow?.window?.title = L10n.text("settings.title")
+        cheatsheetWindow?.window?.title = L10n.text("cheatsheet.title")
+        onboardingWindow?.window?.title = L10n.text("onboarding.title")
+    }
+
     public func showPreferences() {
         if preferencesWindow == nil {
             preferencesWindow = HostedWindowController(
@@ -330,6 +367,7 @@ public final class StageCoordinator {
                 content: PreferencesScene()
             )
         }
+        preferencesWindow?.window?.title = L10n.text("settings.title")
         preferencesWindow?.present()
     }
 
@@ -349,6 +387,7 @@ public final class StageCoordinator {
             controller.window?.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             cheatsheetWindow = controller
         }
+        cheatsheetWindow?.window?.title = L10n.text("cheatsheet.title")
         cheatsheetWindow?.present()
     }
 
@@ -356,13 +395,14 @@ public final class StageCoordinator {
         if onboardingWindow == nil {
             onboardingWindow = HostedWindowController(
                 title: L10n.text("onboarding.title"),
-                size: NSSize(width: 480, height: 370),
+                size: NSSize(width: 480, height: 400),
                 resizable: false,
                 content: OnboardingSheet { [weak self] in
                     self?.onboardingWindow?.window?.close()
                 }
             )
         }
+        onboardingWindow?.window?.title = L10n.text("onboarding.title")
         onboardingWindow?.present()
     }
 

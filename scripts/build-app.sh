@@ -25,6 +25,9 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/AirChalk"
 cp "$ROOT/Info.plist" "$APP_DIR/Contents/Info.plist"
+if [[ -n "${BUNDLE_VERSION:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $BUNDLE_VERSION" "$APP_DIR/Contents/Info.plist"
+fi
 cp "$ICON_PATH" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp "$SHUTTER_PATH" "$APP_DIR/Contents/Resources/shutter.wav"
 printf "APPL????" > "$APP_DIR/Contents/PkgInfo"

@@ -9,13 +9,13 @@ Standard Operating Procedures for AI agents and contributors modifying, testing,
 Follow all 6 steps in order so UI, shortcuts, localization, and tests stay in lockstep:
 
 1. **Enum & Icon/Tooltip (`Sources/AirChalkCore/Board/StrokeSmoother.swift` & `Hotkeys/HotkeyRegistry.swift`)**:
-   - If adding a drawing tool, add the case to `ChalkTool` (`symbolName`, `localizedName`, `boardAction`) and add the matching case + `defaultCombo` to `BoardAction` in `HotkeyRegistry.swift`.
+   - If adding a drawing tool, add the case to `ChalkTool` (`symbolName`, `shortcutHint`, `boardAction`) and add the matching case + `defaultCombo` to `BoardAction` in `HotkeyRegistry.swift`.
    - Verify the new `defaultCombo` does not collide with any existing `BoardAction` or `GlobalAction`.
 2. **Bilingual Strings (`Sources/AirChalkCore/Config/Localization.swift`)**:
    - Add keys to **both** `enTable` and `zhTable` (`tool.<name>`, `act.b.<action>`, and any status banner keys).
 3. **Storage / Rendering (`CanvasStore.swift` & `ChalkBoardController.swift`)**:
    - Keep layer/view storage, clipboard serialization (`ClipboardSnapshot`), and symmetric Undo/Redo inside `CanvasStore.swift`.
-   - Keep mouse/stylus input routing and active-stroke preview inside `ChalkBoardController.swift`.
+   - Update exhaustive `switch` branches in `ChalkBoardController.perform(_:)`, `mouseDown(with:)`, and `continueStroke(at:)` for input routing and preview rendering.
    - Ensure strokes are added to `strokeHost` (never directly to `view.layer`).
 4. **Toolbar & Cheatsheet (`Sources/AirChalkCore/Board/FloatingPaletteView.swift`)**:
    - `FloatingPaletteView` automatically iterates `ChalkTool.allCases` for tool buttons and `BoardAction.allCases` for `KeybindingCheatsheetView`; add custom toggle buttons only if the feature is a modifier/mode rather than a `ChalkTool`.

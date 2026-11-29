@@ -142,6 +142,9 @@ public final class HostedWindowController<Content: View>: NSWindowController {
 public extension NSScreen {
     static var screenContainingPointer: NSScreen? {
         let loc = NSEvent.mouseLocation
-        return screens.first { NSMouseInRect(loc, $0.frame, false) } ?? main
+        return screens.first { screen in
+            let f = screen.frame
+            return loc.x >= f.minX && loc.x <= f.maxX && loc.y >= f.minY && loc.y <= f.maxY
+        } ?? main
     }
 }

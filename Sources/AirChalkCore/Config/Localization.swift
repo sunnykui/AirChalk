@@ -64,14 +64,14 @@ public enum L10n {
     }
 
     private static let enTable: [String: String] = [
-        "banner.weight_digit": "Line weight set to %d",
+        "banner.weight_digit": "Line weight: %d pt",
         "banner.weight": "Line weight: %d pt",
         "banner.copied": "Copied %d item(s)",
         "banner.interactive": "Interactive Mode active. Hold %@ to draw on screen.",
         "banner.zoom_size": "Zoom size: %d pt",
         "banner.spot_size": "Spotlight size: %d pt",
         "banner.halo_size": "Highlight size: %d pt",
-        "banner.zoom_level": "Zoom level: %.1fx",
+        "banner.zoom_level": "Zoom level: %.2fx",
         "banner.mute": "Don't show again",
         "note.placeholder": "Type note…",
         "rec.press": "Press keys…",
@@ -108,6 +108,8 @@ public enum L10n {
         "menu.tour": "Welcome Tour…",
         "menu.check_updates": "Check for Updates…",
         "menu.quit": "Quit AirChalk",
+        "menu.window": "Window",
+        "menu.close": "Close",
 
         // Tabs & Windows
         "tab.general": "General",
@@ -133,13 +135,15 @@ public enum L10n {
 
         // Floating Palette
         "palette.drag": "Drag toolbar",
-        "palette.gradient": "Random Gradient (G)",
-        "palette.weight": "Cycle Line Weight ([ / ])",
-        "palette.highlighter": "Highlighter (H)",
-        "palette.backdrop": "Cycle Whiteboard / Blackboard / Glass (W)",
-        "palette.undo": "Undo (⌘Z)",
-        "palette.snapshot": "Save Screenshot (⌘S)",
-        "palette.erase": "Erase Selection / All (E)",
+        "palette.swatch": "Favorite Color %d",
+        "palette.gradient": "Random Gradient",
+        "palette.weight": "Cycle Line Weight Preset",
+        "palette.highlighter": "Highlighter",
+        "palette.backdrop": "Cycle Whiteboard / Blackboard / Glass",
+        "palette.undo": "Undo",
+        "palette.redo": "Redo",
+        "palette.snapshot": "Save Screenshot",
+        "palette.erase": "Erase Selection / All",
         "palette.stop": "Stop Drawing (Esc)",
 
         // Banners
@@ -234,6 +238,7 @@ public enum L10n {
         "shortcuts.clear_board": "Clear Drawing",
         "shortcuts.reset_all": "Reset All to Default",
         "shortcuts.conflict_prefix": "Shortcut already used by ",
+        "shortcuts.modifier_required": "Global shortcuts must include ⌘, ⌥, or ⌃.",
 
         // About & Updates
         "about.version_fmt": "Version %@ (Build %@)",
@@ -290,14 +295,14 @@ public enum L10n {
     ]
 
     private static let zhTable: [String: String] = [
-        "banner.weight_digit": "线宽已设为 %d",
+        "banner.weight_digit": "线宽：%d pt",
         "banner.weight": "线宽：%d pt",
         "banner.copied": "已复制 %d 项",
         "banner.interactive": "交互模式已开启，按住 %@ 在屏幕上绘制。",
         "banner.zoom_size": "放大镜尺寸：%d pt",
         "banner.spot_size": "聚光灯尺寸：%d pt",
         "banner.halo_size": "高亮尺寸：%d pt",
-        "banner.zoom_level": "放大倍率：%.1fx",
+        "banner.zoom_level": "放大倍率：%.2fx",
         "banner.mute": "不再显示",
         "note.placeholder": "输入文字…",
         "rec.press": "请按下快捷键…",
@@ -334,6 +339,8 @@ public enum L10n {
         "menu.tour": "欢迎导览…",
         "menu.check_updates": "检查更新…",
         "menu.quit": "退出 AirChalk",
+        "menu.window": "窗口",
+        "menu.close": "关闭窗口",
 
         // Tabs & Windows
         "tab.general": "通用",
@@ -359,13 +366,15 @@ public enum L10n {
 
         // Floating Palette
         "palette.drag": "拖拽移动工具条",
-        "palette.gradient": "随机渐变画笔 (G)",
-        "palette.weight": "切换线宽粗细 ([ / ])",
-        "palette.highlighter": "荧光笔 (H)",
-        "palette.backdrop": "切换白板 / 黑板 / 毛玻璃 (W)",
-        "palette.undo": "撤销 (⌘Z)",
-        "palette.snapshot": "保存截图 (⌘S)",
-        "palette.erase": "擦除选区 / 清屏 (E)",
+        "palette.swatch": "收藏色 %d",
+        "palette.gradient": "随机渐变画笔",
+        "palette.weight": "循环切换预设线宽",
+        "palette.highlighter": "荧光笔",
+        "palette.backdrop": "切换白板 / 黑板 / 毛玻璃",
+        "palette.undo": "撤销",
+        "palette.redo": "重做",
+        "palette.snapshot": "保存截图",
+        "palette.erase": "擦除选区 / 清屏",
         "palette.stop": "退出屏幕标注 (Esc)",
 
         // Banners
@@ -460,6 +469,7 @@ public enum L10n {
         "shortcuts.clear_board": "清空标注",
         "shortcuts.reset_all": "恢复默认快捷键",
         "shortcuts.conflict_prefix": "该快捷键已被占用：",
+        "shortcuts.modifier_required": "全局快捷键必须包含 ⌘、⌥ 或 ⌃ 修饰键。",
 
         // About & Updates
         "about.version_fmt": "版本 %@（构建 %@）",

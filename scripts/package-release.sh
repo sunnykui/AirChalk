@@ -9,7 +9,7 @@ ZIP_PATH="$DIST_DIR/AirChalk-${VERSION}-macos.zip"
 DMG_PATH="$DIST_DIR/AirChalk-${VERSION}-macos.dmg"
 
 cd "$ROOT"
-"$ROOT/scripts/build-app.sh" release
+BUNDLE_VERSION="$VERSION" "$ROOT/scripts/build-app.sh" release
 
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
